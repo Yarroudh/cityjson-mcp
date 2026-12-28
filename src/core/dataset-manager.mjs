@@ -227,6 +227,30 @@ export class DatasetManager {
     return ds;
   }
 
+  history(id, { offset = 0, limit = 100 } = {}) {
+    const queue = [this.get(id)];
+    const seen = new Set();
+    const versions = [];
+    let missingParents = 0;
+    for (const dataset of queue) {
+      if (seen.has(dataset.id)) continue;
+      seen.add(dataset.id);
+      const parents = [];
+      for (const parent of dataset.parents || []) {
+        try {
+          const record = this.get(parent);
+          parents.push(record.filename);
+          if (!seen.has(record.id)) queue.push(record);
+        } catch { missingParents++; }
+      }
+      if (seen.size > offset && versions.length < limit) {
+        const { filename, operation, createdAt, original } = dataset;
+        versions.push({ filename, operation, createdAt, original, parents });
+      }
+    }
+    return { totalVersions: seen.size, missingParents, versions, offset, limit };
+  }
+
   async inspect(id) {
     const ds = this.get(id);
     const json = await readCityJSON(ds.path);

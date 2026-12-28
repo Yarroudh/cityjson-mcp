@@ -21,6 +21,24 @@ try {
     filename, content: JSON.stringify(model)
   })).structuredContent.filename;
   const dataset_id = await add('building.city.json', sample);
+  const family = structuredClone(sample);
+  family.CityObjects['building-1'].children = ['part'];
+  family.CityObjects.part = { type: 'BuildingPart', parents: ['building-1'], geometry: family.CityObjects['building-1'].geometry };
+  delete family.CityObjects['building-1'].geometry;
+  const source = await add('family.city.json', family);
+  const filter = { types: ['BuildingPart'], lods: ['2.2'], bbox: [99, 199, 101, 201] };
+  const subsetResult = await call('cityjson_subset', { dataset_id: source, filter });
+  assert.equal(subsetResult.structuredContent.matchedCount, 1);
+  assert.equal(subsetResult.structuredContent.cityObjectCount, 2);
+  const outputName = subsetResult.structuredContent.filename;
+  const stats = await call('cityjson_statistics', { dataset_id: outputName, filter });
+  assert.equal(stats.structuredContent.totalMatched, 1);
+  const history = await call('cityjson_history', { dataset_id: outputName });
+  assert.equal(history.structuredContent.versions[1].filename, source);
+  const diff = await call('cityjson_compare', { baseline: source, dataset_id: outputName });
+  assert.equal(diff.structuredContent.counts.unchanged, 2);
+  console.log('Combined filters, hierarchy, statistics, comparison and history passed');
+
   const validation = await call('cityjson_validate', { dataset_id });
   assert.equal(validation.structuredContent.valid, true);
   const invalid = structuredClone(sample);

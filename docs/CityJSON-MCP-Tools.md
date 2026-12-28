@@ -1,6 +1,6 @@
 # CityJSON MCP tool reference
 
-This page documents the 38 user-facing tools exposed by the standalone CityJSON MCP server. Four additional upload transport tools are visible only to the in-chat upload app. Datum uses 37 tools because its browser handles uploads directly.
+This page documents the 41 user-facing tools exposed by the standalone CityJSON MCP server. Four additional upload transport tools are visible only to the in-chat upload app. Datum uses 40 tools because its browser handles uploads directly.
 
 ## How the toolbox works
 
@@ -61,45 +61,47 @@ Tools do not normally invoke other MCP tools. Instead, the client chains tools i
 11. [`cityjson_get_object`](#cityjson_get_object)
 12. [`cityjson_query`](#cityjson_query)
 
+13. [`cityjson_statistics`](#cityjson_statistics)
+14. [`cityjson_compare`](#cityjson_compare)
+15. [`cityjson_history`](#cityjson_history)
+
 ### Validation
 
-A report with an explicit verdict can be used even if a validator exits with a nonzero status. If it terminates on a signal or produces no usable verdict, the result has `valid: null` and an error. When either check is inconclusive, `cityjson_validate` returns `complete: false`, `valid: null` and both individual results.
-
-13. [`cityjson_validate_schema`](#cityjson_validate_schema)
-14. [`cityjson_validate_geometry`](#cityjson_validate_geometry)
-15. [`cityjson_validate`](#cityjson_validate)
+16. [`cityjson_validate_schema`](#cityjson_validate_schema)
+17. [`cityjson_validate_geometry`](#cityjson_validate_geometry)
+18. [`cityjson_validate`](#cityjson_validate)
 
 ### Transformation and export
 
-16. [`cityjson_subset`](#cityjson_subset)
-17. [`cityjson_filter_lod`](#cityjson_filter_lod)
-18. [`cityjson_reproject`](#cityjson_reproject)
-19. [`cityjson_assign_crs`](#cityjson_assign_crs)
-20. [`cityjson_translate`](#cityjson_translate)
-21. [`cityjson_clean_vertices`](#cityjson_clean_vertices)
-22. [`cityjson_triangulate`](#cityjson_triangulate)
-23. [`cityjson_merge`](#cityjson_merge)
-24. [`cityjson_attribute_rename`](#cityjson_attribute_rename)
-25. [`cityjson_attribute_remove`](#cityjson_attribute_remove)
-26. [`cityjson_remove_textures`](#cityjson_remove_textures)
-27. [`cityjson_remove_materials`](#cityjson_remove_materials)
-28. [`cityjson_upgrade`](#cityjson_upgrade)
-29. [`cityjson_export`](#cityjson_export)
+19. [`cityjson_subset`](#cityjson_subset)
+20. [`cityjson_filter_lod`](#cityjson_filter_lod)
+21. [`cityjson_reproject`](#cityjson_reproject)
+22. [`cityjson_assign_crs`](#cityjson_assign_crs)
+23. [`cityjson_translate`](#cityjson_translate)
+24. [`cityjson_clean_vertices`](#cityjson_clean_vertices)
+25. [`cityjson_triangulate`](#cityjson_triangulate)
+26. [`cityjson_merge`](#cityjson_merge)
+27. [`cityjson_attribute_rename`](#cityjson_attribute_rename)
+28. [`cityjson_attribute_remove`](#cityjson_attribute_remove)
+29. [`cityjson_remove_textures`](#cityjson_remove_textures)
+30. [`cityjson_remove_materials`](#cityjson_remove_materials)
+31. [`cityjson_upgrade`](#cityjson_upgrade)
+32. [`cityjson_export`](#cityjson_export)
 
 ### CityGML and database
 
-30. [`citygml_to_cityjson`](#citygml_to_cityjson)
-31. [`cityjson_to_citygml`](#cityjson_to_citygml)
-32. [`cityjson_db_import`](#cityjson_db_import)
-33. [`cityjson_db_export`](#cityjson_db_export)
+33. [`citygml_to_cityjson`](#citygml_to_cityjson)
+34. [`cityjson_to_citygml`](#cityjson_to_citygml)
+35. [`cityjson_db_import`](#cityjson_db_import)
+36. [`cityjson_db_export`](#cityjson_db_export)
 
 ### Specification, schemas and extensions
 
-34. [`cityjson_spec_outline`](#cityjson_spec_outline)
-35. [`cityjson_spec_read`](#cityjson_spec_read)
-36. [`cityjson_schema_read`](#cityjson_schema_read)
-37. [`cityjson_extensions_registry`](#cityjson_extensions_registry)
-38. [`cityjson_extension_schema`](#cityjson_extension_schema)
+37. [`cityjson_spec_outline`](#cityjson_spec_outline)
+38. [`cityjson_spec_read`](#cityjson_spec_read)
+39. [`cityjson_schema_read`](#cityjson_schema_read)
+40. [`cityjson_extensions_registry`](#cityjson_extensions_registry)
+41. [`cityjson_extension_schema`](#cityjson_extension_schema)
 
 ## Server and dataset lifecycle
 
@@ -275,8 +277,9 @@ Returns one complete CityObject plus its 3D bounding box in real world coordinat
 |---|---|---:|---|
 | `dataset_id` | string | yes | Filename returned by an open, import, or transformation tool. |
 | `object_id` | string | yes | Exact key in `CityObjects`. |
+| `include_children` | boolean | no | Include descendant geometry in the returned bounds. |
 
-**How it works:** looks up the object, recursively collects vertex indices referenced directly by its geometry boundaries, dequantizes vertices using `transform.scale` and `transform.translate`, and computes `[minX,minY,minZ,maxX,maxY,maxZ]`. It does not aggregate child geometry into a parent.
+**How it works:** looks up the object, recursively collects vertex indices referenced directly by its geometry boundaries, dequantizes vertices using `transform.scale` and `transform.translate`, and computes `[minX,minY,minZ,maxX,maxY,maxZ]`. By default only direct geometry contributes. Set `include_children` to traverse descendants. Geometry instances contribute the anchor vertex only.
 
 **Returns:** object ID, bounding box (or `null` when no referenced vertices exist) and the complete CityObject JSON.
 
@@ -292,17 +295,43 @@ Queries CityObjects by IDs, types, 2D spatial intersection and attribute predica
 |---|---|---:|---|---|
 | `dataset_id` | string | yes | none | Filename returned by an open, import, or transformation tool. |
 | `ids` | string[] | no | all | Exact object IDs. |
+| `id_contains` | string | no | none | Case-insensitive ID substring. |
+| `lods` | string[] | no | all | Match any listed level on the object itself. |
+| `include_children` | boolean | no | false | Include descendant geometry in spatial bounds. |
 | `types` | string[] | no | all | Exact object types. |
 | `bbox` | `[minX,minY,maxX,maxY]` | no | none | 2D intersection box in the dataset CRS. |
 | `attributes` | object | no | none | Attribute predicates described below. |
 | `limit` | integer from 1 to 5000 | no | `100` | Maximum returned records. |
 | `offset` | integer ≥ 0 | no | `0` | Matches to skip. |
 
-Scalar attribute values can be matched directly or with `{eq}`, `{neq}`, `{gt}`, `{gte}`, `{lt}`, `{lte}`, `{contains}` or `{in: [...]}`. Numeric comparisons require numbers. Empty filters, unknown operators and reversed bounding box limits are rejected. Multiple ID/type/spatial/attribute conditions are combined with AND. Bounding boxes are computed only when `bbox` is supplied and use directly referenced geometry.
+Scalar attribute values can be matched directly or with `{eq}`, `{neq}`, `{gt}`, `{gte}`, `{lt}`, `{lte}`, `{contains}` or `{in: [...]}`. Numeric comparisons require numbers. Empty filters, unknown operators and reversed bounding box limits are rejected. Multiple ID/type/spatial/attribute conditions are combined with AND. Query results include bounds only when `bbox` is supplied.
 
 **Returns:** total count before pagination and compact object records. When spatial filtering is used, each record includes its calculated 3D bbox.
 
-**Use with:** prefer this over downloading/returning a whole model; pass matching IDs to `cityjson_subset`.
+Reuse these conditions in the `filter` argument of `cityjson_statistics` or `cityjson_subset`. Leave `dataset_id`, `offset` and `limit` outside the filter.
+
+### `cityjson_statistics`
+
+Summarizes every matching object in `dataset_id`. Omit `filter` for the whole file. For example, the following request covers buildings constructed since 2000.
+
+```json
+{
+  "dataset_id": "city.city.json",
+  "filter": { "types": ["Building"], "attributes": { "yearOfConstruction": { "gte": 2000 } } }
+}
+```
+
+The result counts objects by type and by distinct LoD per object, counts geometry records by type, and reports bounds and objects without bounds. Each attribute row counts present, missing, null and numeric values. Only numeric values contribute to the minimum, maximum and mean. `offset` (default 0) and `limit` (1–500, default 100) page the alphabetically sorted attribute rows. Totals always cover all matches.
+
+### `cityjson_compare`
+
+Supply `baseline` for the earlier filename and `dataset_id` for the current one. The tool matches CityObjects by ID and counts added, removed, changed and unchanged objects. It returns a page of differences with changed top-level fields, plus changed dataset properties and both CRS references. `offset` defaults to 0 and `limit` accepts 1–500 differences per page (default 100).
+
+Geometry comparison uses exact decoded coordinates, preserving ring and array order. Vertex reindexing alone leaves objects unchanged. CRS differences are reported without reprojection. Global appearance and geometry template edits are reported at dataset level. Unreferenced vertex edits are ignored.
+
+### `cityjson_history`
+
+Supply `dataset_id` for the current version. The tool follows parent links through transformations and merges, listing each reachable version once in breadth-first order. Rows include filename, operation, creation time, original flag and parent filenames. Missing parent records are counted. Use a returned filename with `cityjson_download` or as a comparison baseline. `offset` defaults to 0 and `limit` accepts 1–500 versions per page (default 100).
 
 ## Validation
 
@@ -373,11 +402,12 @@ Creates a subset using one selector.
 | `bbox` | `[minX,minY,maxX,maxY]` | conditionally | none | Bounding box in the dataset CRS. |
 | `radius` | `[x,y,radius]` | conditionally | none | Center and positive radius. |
 | `random` | positive integer | conditionally | none | Random object count. |
-| `types` | string[] | conditionally | none | CityObject types supplied to the cjio type filter. |
+| `types` | string[] | conditionally | none | CityObject types matched before resolving family roots. |
+| `filter` | object | conditionally | none | Nonempty query conditions applied across all matches. Pagination is excluded. |
 | `invalid_geometry` | boolean | conditionally | off | Set to `true` to run val3dity and use all reported invalid object IDs. |
 | `exclude` | boolean | no | `false` | Invert/exclude the selected set. |
 
-Supply exactly one of `ids`, `bbox`, `radius`, `random`, `types` or `invalid_geometry: true`. To combine type, attribute and bounding box filters, use `cityjson_query`, collect IDs from every result page and pass them as `ids`. The invalid geometry selector fails if the ID list is empty or incomplete.
+Supply exactly one of `ids`, `bbox`, `radius`, `random`, `types`, `filter` or `invalid_geometry: true`. For IDs, types, combined filters and invalid geometry, matching parts select their top-level parents and related children. `matchedCount` reports the number of direct matches. `cityObjectCount` reports the actual output size. Exclusion removes the selected families. The invalid geometry selector fails if the ID list is empty or incomplete.
 
 **Returns:** new filename, dataset summary, backend and command summary.
 
@@ -749,7 +779,7 @@ cityjson_validate(dataset_id=filename)
 
 ```text
 cityjson_query(dataset_id=filename, types/bbox/attributes)
-  → cityjson_subset(dataset_id=filename, ids)
+  → cityjson_subset(dataset_id=filename, filter={types, bbox, attributes})
   → cityjson_filter_lod(dataset_id=derived_filename, lod)
   → cityjson_reproject(dataset_id=derived_filename, epsg)
   → cityjson_validate(dataset_id=derived_filename)

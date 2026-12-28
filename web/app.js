@@ -1,3 +1,4 @@
+import { setupExplorer } from '/explore.js?v=1';
 import { marked } from '/vendor/marked.esm.js';
 import DOMPurify from '/vendor/purify.es.mjs';
 import { followUpSuggestions, inferSuggestionState, initialSuggestions } from '/suggestions.js?v=1';
@@ -93,6 +94,8 @@ const elements = {
   viewerPanel: document.querySelector('#viewer-panel'),
   viewerClose: document.querySelector('#viewer-close'),
   viewerFit: document.querySelector('#viewer-fit'),
+  viewerType: document.querySelector('#viewer-type'),
+  viewerLod: document.querySelector('#viewer-lod'),
   viewerSemantics: document.querySelector('#viewer-semantics'),
   viewerStage: document.querySelector('#viewer-stage'),
   viewerLoading: document.querySelector('#viewer-loading'),
@@ -236,7 +239,7 @@ function welcomeMessage(file) {
 | Object types | ${markdownCell(types)} |
 | Attributes | ${markdownCell(attributes)} |
 
-You can ask a question below or choose one of the examples.`;
+Use **Explore** to filter objects, see statistics, validate or export this file. Select **View model** for the 3D view.`;
 }
 
 function showError(message) {
@@ -374,6 +377,7 @@ async function showViewer() {
   const conversation = activeConversation();
   if (!conversation?.summary?.datasetId) return;
   elements.app.classList.add('viewer-visible');
+  elements.viewerPanel.inert = false;
   elements.viewerPanel.setAttribute('aria-hidden', 'false');
   elements.viewerOpen.setAttribute('aria-expanded', 'true');
   elements.viewerTitle.textContent = conversation.name;
@@ -384,6 +388,8 @@ function hideViewer() {
   viewerRequest?.controller.abort();
   viewerRequest = null;
   elements.app.classList.remove('viewer-visible');
+  if (elements.viewerPanel.contains(document.activeElement)) elements.viewerOpen.focus({ preventScroll: true });
+  elements.viewerPanel.inert = true;
   elements.viewerPanel.setAttribute('aria-hidden', 'true');
   elements.viewerOpen.setAttribute('aria-expanded', 'false');
 }
@@ -432,6 +438,21 @@ function showViewerSelection(selection) {
     inspectorSection('Attributes', attributeEntries.length ? attributeEntries : [['Attributes', 'None']]),
     inspectorSection('Relationships', relationshipEntries)
   ].filter(Boolean));
+  const actions = document.createElement('div');
+  actions.className = 'explore-actions';
+  const focus = createActionButton('Zoom', 'Zoom to object', () => viewer?.focus(selection.id));
+  const ask = createActionButton('Ask about object', 'Add this ID to your question', () => {
+    hideViewer();
+    const prefix = elements.message.value.trim();
+    const id = JSON.stringify(selection.id);
+    elements.message.value = prefix ? prefix + ' (CityObject ' + id + ')' : 'Describe CityObject ' + id + ' and its attributes.';
+    elements.message.dispatchEvent(new Event('input'));
+    elements.message.focus();
+  });
+  ask.disabled = elements.message.disabled;
+  focus.className = ask.className = 'stub-button';
+  actions.append(focus, ask);
+  elements.viewerInspectorBody.prepend(actions);
   elements.viewerInspector.hidden = false;
 }
 
@@ -459,7 +480,7 @@ async function loadViewerDataset(conversation, force = false) {
           originalFilename: conversation.originalFilename
         })
       }),
-      import('/viewer.js?v=10')
+      import('/viewer.js?v=11')
     ]);
     if (request !== viewerRequest) return;
     const model = view.cityjson || view;
@@ -470,11 +491,19 @@ async function loadViewerDataset(conversation, force = false) {
     }
     viewer ||= new viewerModule.CityJsonViewer(elements.viewerStage, {
       onStats: stats => {
+        elements.viewerEmpty.hidden = Boolean(stats.renderedObjects);
+        elements.viewerEmpty.textContent = stats.renderedObjects ? '' : 'No displayable geometry for this selection.';
         elements.viewerStats.textContent = `${formatCount(stats.renderedObjects)} of ${formatCount(stats.totalObjects)} displayed · ${formatCount(stats.triangles)} triangles · ${formatCount(stats.vertices)} vertices`;
       },
       onSelect: showViewerSelection
     });
     viewer.setSelectionMode(elements.viewerSemantics.getAttribute('aria-checked') === 'true' ? 'surface' : 'object');
+    const types = Object.keys(conversation.summary.typeCounts || {}).sort();
+    const lods = conversation.summary.lods || [];
+    elements.viewerType.replaceChildren(new Option('All types', ''), ...types.map(type => new Option(type, type)));
+    elements.viewerLod.replaceChildren(new Option('All LoDs', ''), ...lods.map(lod => new Option('LoD ' + lod, lod)));
+    elements.viewerType.hidden = types.length < 2;
+    elements.viewerLod.hidden = lods.length < 2;
     viewer.load(model);
     viewerDatasetId = resolvedDatasetId;
   } catch (error) {
@@ -590,10 +619,11 @@ function renderConversationList() {
     const actions = document.createElement('span');
     actions.className = 'conversation-actions';
     if (conversation.originalDatasetId && conversation.originalDatasetId !== conversation.summary.datasetId) {
-      actions.append(createActionButton('⇩', 'Download imported CityJSON', event => downloadDataset(conversation, event, true)));
+      actions.classList.add('version-downloads');
+      actions.append(createActionButton('↓ Original', 'Download imported CityJSON', event => downloadDataset(conversation, event, true)));
     }
     actions.append(
-      createActionButton('↓', conversation.datasetIsDerived ? 'Download current CityJSON' : 'Download imported CityJSON', event => downloadDataset(conversation, event)),
+      createActionButton(actions.children.length ? '↓ Current' : '↓', conversation.datasetIsDerived ? 'Download current CityJSON' : 'Download imported CityJSON', event => downloadDataset(conversation, event)),
       createActionButton('×', 'Discard conversation', event => deleteConversation(conversation, event))
     );
     meta.append(facts, actions);
@@ -900,7 +930,8 @@ function renderActiveConversation() {
 
   const modelUnavailable = runtimeConfig?.modelConfigured === false;
   const unavailable = Boolean(sendingId) || importing || modelUnavailable;
-  elements.promptSuggestions.hidden = Boolean(sendingId) || importing;
+  document.getElementById('explore-open').disabled = Boolean(sendingId) || importing;
+  elements.promptSuggestions.hidden = Boolean(sendingId) || importing || modelUnavailable;
   if (!elements.promptSuggestions.hidden) renderSuggestions(active, modelUnavailable);
   elements.message.disabled = unavailable;
   elements.message.placeholder = modelUnavailable
@@ -936,8 +967,8 @@ function shortDescription(description) {
 function schemaType(schema) {
   if (Array.isArray(schema?.type)) return schema.type.join(' | ');
   if (schema?.type === 'array') return `array<${schemaType(schema.items) || 'value'}>`;
-  if (schema?.type) return schema.type;
   if (Array.isArray(schema?.enum)) return schema.enum.map(value => JSON.stringify(value)).join(' | ');
+  if (schema?.type) return schema.type;
   if (Array.isArray(schema?.anyOf)) return schema.anyOf.map(schemaType).filter(Boolean).join(' | ');
   return 'value';
 }
@@ -1250,30 +1281,67 @@ function configureRuntime(config) {
     : 'status unavailable';
   elements.backendStatus.classList.toggle('on', backendEntries.length > 0 && availableBackends === backendEntries.length);
   elements.backendStatus.classList.toggle('partial', availableBackends !== backendEntries.length);
-  elements.toolList.replaceChildren();
-  for (const tool of config.tools || []) {
-    const action = document.createElement('button');
-    action.type = 'button';
-    action.className = 'connector-action';
-    const name = document.createElement('code');
-    name.className = 'tool-name';
-    name.textContent = tool.name;
-    const description = document.createElement('span');
-    description.className = 'tool-summary';
-    description.textContent = shortDescription(tool.description);
-    action.append(name, description);
-    action.addEventListener('click', () => {
-      elements.toolsMenu.hidden = true;
-      showToolDocumentation(tool);
-    });
-    elements.toolList.append(action);
-  }
+  document.getElementById('about-count').textContent = config.toolCount;
+  renderTools();
   render();
+}
+
+const toolSearch = document.getElementById('tool-search');
+toolSearch.addEventListener('input', renderTools);
+toolSearch.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeMenus();
+    elements.toolsTrigger.focus();
+  }
+});
+
+function renderTools() {
+  elements.toolList.replaceChildren();
+  const search = toolSearch.value.trim().toLowerCase();
+  const groups = new Map();
+  for (const tool of runtimeConfig?.tools || []) {
+    const group = /validate/.test(tool.name) ? 'Validation'
+      : /_db_|export|citygml/.test(tool.name) ? 'Export, conversion and database'
+      : /_spec_|_schema|extension/.test(tool.name) ? 'Reference'
+      : /_query|_info|_statistics|_history|_compare|_list_objects|_get_object/.test(tool.name) ? 'Explore and compare'
+      : /_import|_open|_save|_download|_backend_status/.test(tool.name) ? 'Files and setup' : 'Transform';
+    if (![tool.name, tool.title, tool.description, group].join(' ').toLowerCase().includes(search)) continue;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(tool);
+  }
+  if (!groups.size) elements.toolList.textContent = 'No matching tools.';
+  for (const [group, tools] of groups) {
+    const label = document.createElement('div');
+    label.className = 'picker-menu-header';
+    label.textContent = group;
+    elements.toolList.append(label);
+    for (const tool of tools) addTool(tool);
+  }
+}
+
+function addTool(tool) {
+  const action = document.createElement('button');
+  action.type = 'button';
+  action.className = 'connector-action';
+  const name = document.createElement('code');
+  name.className = 'tool-name';
+  name.textContent = tool.name;
+  const description = document.createElement('span');
+  description.className = 'tool-summary';
+  description.textContent = shortDescription(tool.description);
+  action.append(name, description);
+  action.addEventListener('click', () => {
+    closeMenus();
+    showToolDocumentation(tool);
+  });
+  elements.toolList.append(action);
 }
 
 async function importOneFile(file) {
   if (!file.name.toLowerCase().endsWith('.json')) throw new Error(`${file.name} is not a JSON file`);
-  elements.importStatus.textContent = `Streaming ${file.name} into the MCP inbox`;
+  if (file.size > runtimeConfig?.maxUploadBytes) throw new Error(`${file.name} exceeds the ${formatBytes(runtimeConfig.maxUploadBytes)} file limit`);
+  elements.importStatus.textContent = `Importing ${file.name} · ${formatBytes(file.size)}`;
   const form = new FormData();
   form.append('files', file, file.name);
   const batch = await requestJson('/api/uploads', { method: 'POST', body: form });
@@ -1314,7 +1382,12 @@ async function importFiles(files) {
   elements.importOverlay.hidden = false;
   render();
   try {
-    for (const file of candidates) await importOneFile(file);
+    const failures = [];
+    for (const file of candidates) {
+      try { await importOneFile(file); }
+      catch (error) { failures.push(file.name + ' — ' + error.message); }
+    }
+    if (failures.length) showError(failures.join(' · '));
   } catch (error) {
     showError(`Import failed: ${error.message}`);
   } finally {
@@ -1395,6 +1468,11 @@ elements.fileInput.addEventListener('change', () => importFiles(elements.fileInp
 elements.dismissError.addEventListener('click', hideError);
 elements.viewerOpen.addEventListener('click', showViewer);
 elements.viewerClose.addEventListener('click', hideViewer);
+function refreshView() {
+  if (viewer?.model) viewer.load(viewer.model, elements.viewerType.value, elements.viewerLod.value);
+}
+elements.viewerType.addEventListener('change', refreshView);
+elements.viewerLod.addEventListener('change', refreshView);
 elements.viewerFit.addEventListener('click', () => viewer?.fit());
 elements.viewerSemantics.addEventListener('click', () => {
   const enabled = elements.viewerSemantics.getAttribute('aria-checked') !== 'true';
@@ -1440,6 +1518,12 @@ for (const addButton of [elements.addModel, elements.sidebarAddModel]) {
 elements.toolsTrigger.addEventListener('click', event => {
   event.stopPropagation();
   toggleMenu(elements.toolsMenu);
+  if (!elements.toolsMenu.hidden) {
+    toolSearch.value = '';
+    renderTools();
+    elements.toolsMenu.scrollTop = 0;
+    toolSearch.focus();
+  }
 });
 document.addEventListener('click', closeMenus);
 for (const menu of [elements.modelMenu, elements.sidebarModelMenu, elements.toolsMenu]) {
@@ -1673,11 +1757,47 @@ try {
   if (savedTheme === 'light' || savedTheme === 'dark') elements.app.dataset.theme = savedTheme;
 } catch {}
 
+setupExplorer({
+  requestJson,
+  active: activeConversation,
+  config: () => runtimeConfig,
+  files: () => conversations.map(item => item.summary.filename || item.summary.datasetId),
+  async onView(conversation, id) {
+    if (conversation !== activeConversation()) return;
+    await showViewer();
+    if (viewerDatasetId !== conversation.summary.datasetId) return;
+    if (elements.viewerType.value || elements.viewerLod.value) {
+      elements.viewerType.value = elements.viewerLod.value = '';
+      refreshView();
+    }
+    if (!viewer.focus(id)) {
+      hideViewer();
+      showError('No displayable geometry for ' + id + '. Its attributes are available in Explore.');
+    }
+  },
+  onSubset(source, summary) {
+    const id = 'conversation-' + crypto.randomUUID();
+    const additional = summary.cityObjectCount - summary.matchedCount;
+    const matches = formatCount(summary.matchedCount) + (summary.matchedCount === 1 ? ' object' : ' objects');
+    const related = additional > 0 ? ' and included ' + formatCount(additional) + (additional === 1 ? ' related object' : ' related objects') : '';
+    const content = `Created a subset from ${inlineCode(source.summary.filename || source.name)}. Matched **${matches}**${related}. The source file is unchanged.`;
+    conversations.unshift({
+      id, number: sequence++, sessionId: crypto.randomUUID(), name: niceName(summary.filename),
+      originalFilename: source.originalFilename, originalDatasetId: source.originalDatasetId,
+      storedFilename: source.storedFilename, importedAt: timestamp(), sizeBytes: summary.sizeBytes,
+      summary, datasetIsDerived: true, messages: [{ role: 'assistant', content, synthetic: true }]
+    });
+    activeId = id;
+    saveState();
+    render();
+  }
+});
+
 restoreState();
 requestJson(`/api/config?clientId=${encodeURIComponent(clientId)}`)
   .then(config => {
     configureRuntime(config);
-    if (!config.modelConfigured) openModelDialog();
+    elements.dropzone.querySelector('.dropzone-sub').textContent += ' Up to ' + formatBytes(config.maxUploadBytes) + ' per file.';
   })
   .catch(error => showError(`Configuration failed: ${error.message}`));
 render();

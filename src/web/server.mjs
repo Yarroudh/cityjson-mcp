@@ -9,6 +9,7 @@ import { loadEnvFile, getWebConfig } from './env.mjs';
 import { McpGateway } from './mcp-gateway.mjs';
 import { createModelClient } from './model-client.mjs';
 import { MODEL_PROVIDER_NAMES, modelProvider } from './model-providers.mjs';
+import { datasetAction } from './dataset-actions.mjs';
 import { receiveUploads } from './uploads.mjs';
 import { userFacingText, userFacingEventStream } from './user-facing.mjs';
 
@@ -233,6 +234,7 @@ async function staticResponse(requestPath, response) {
   const relative = requestPath === '/' ? 'index.html' : requestPath.slice(1);
   const staticFiles = {
     'index.html': path.join(publicRoot, 'index.html'),
+    'explore.js': path.join(publicRoot, 'explore.js'),
     'app.js': path.join(publicRoot, 'app.js'),
     'suggestions.js': path.join(publicRoot, 'suggestions.js'),
     'styles.css': path.join(publicRoot, 'styles.css'),
@@ -779,6 +781,20 @@ export async function createChatApplication(config = getWebConfig(), dependencie
           response.end();
         } else {
           sendJson(response, 200, payload);
+        }
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/datasets/action') {
+        const controller = new AbortController();
+        response.once('close', () => {
+          if (!response.writableEnded) controller.abort();
+        });
+        const body = await readJson(request, 64 * 1024);
+        const { data, downloads } = await datasetAction(gateway, body, controller.signal);
+        if (!response.destroyed) {
+          sendJson(response, 200, downloads ? { downloads: registerDownloads(downloads) } : data);
+          pruneState();
         }
         return;
       }

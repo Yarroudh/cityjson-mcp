@@ -68,7 +68,7 @@ export class CjioAdapter {
   async subset(datasetId, options, commandOptions = {}) {
     const selectors = [options.ids?.length, options.types?.length, options.bbox, options.radius, options.random];
     if (selectors.filter(Boolean).length !== 1) {
-      throw new Error('cityjson_subset requires exactly one selector. Combine filters with cityjson_query first, then pass the matching IDs.');
+      throw new Error('cityjson_subset requires exactly one selector. Use the filter selector to combine query conditions.');
     }
     const args = [];
     for (const id of options.ids || []) args.push('--id', id);

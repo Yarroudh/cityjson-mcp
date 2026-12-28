@@ -6,7 +6,7 @@ This page covers every supported way to install CityJSON MCP and Datum. It also 
 
 | Goal | Recommended path | What is installed on the host |
 |---|---|---|
-| Use Datum with all 37 tools | Docker with `npm run chat` | Git, Node.js, and Docker |
+| Use Datum with all 40 tools | Docker with `npm run chat` | Git, Node.js, and Docker |
 | Use the MCP server in another AI client | Published Docker image | Docker |
 | Develop the interface while using the complete backend image | Docker with repository source mounts | Git, Node.js, and Docker |
 | Run every component directly on the host | Manual installation | Node.js, Python, Rust, Java, CMake, and every backend |
@@ -76,7 +76,7 @@ Do not commit `.env`. It can contain model and database credentials.
 
 ### 4. Configure a language model
 
-Datum requires a language model that supports tool calls. The MCP server can run without a separate model when it is connected directly to an AI client.
+Local exploration works with an empty `MODEL_API_KEY`. Chat requires a model that supports tool calls. The MCP server can run without a separate model when it is connected directly to an AI client.
 
 #### OpenRouter free cloud configuration
 
@@ -196,7 +196,7 @@ In Datum:
 1. Confirm the model appears in the model menu.
 2. Import `examples/minimal.city.json` through the browser.
 3. Ask for a dataset summary.
-4. Open the CityJSON MCP catalog and confirm 37 tools.
+4. Open the CityJSON MCP catalog and confirm 40 tools.
 5. Open the viewer.
 6. Ask Datum to validate the dataset.
 

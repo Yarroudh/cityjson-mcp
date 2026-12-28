@@ -261,8 +261,8 @@ test('HTML versions application assets to prevent cached UI mismatches', async (
     fs.readFile(path.join(projectRoot, 'web', 'index.html'), 'utf8'),
     fs.readFile(path.join(projectRoot, 'web', 'app.js'), 'utf8')
   ]);
-  assert.match(html, /styles\.css\?v=22/);
-  assert.match(html, /app\.js\?v=39/);
+  assert.match(html, /styles\.css\?v=23/);
+  assert.match(html, /app\.js\?v=40/);
   assert.match(html, /value="openrouter"/);
   assert.doesNotMatch(html, /value="opencode"/);
   assert.doesNotMatch(html, /value="zai"/);
@@ -1045,6 +1045,9 @@ test('web MCP gateway discovers tools and imports from the inbox over stdio', as
   });
 
   await gateway.connect();
+  for (const name of ['cityjson_compare', 'cityjson_history', 'cityjson_statistics']) {
+    assert.ok(gateway.tools.some(tool => tool.name === name));
+  }
   const importTool = gateway.tools.find(tool => tool.name === 'cityjson_import');
   assert.ok(importTool);
   assert.match(importTool.description, /input inbox/);
@@ -1059,6 +1062,14 @@ test('web MCP gateway discovers tools and imports from the inbox over stdio', as
   assert.equal(opened.modelContent.includes('datasetId'), false);
   const inspected = await gateway.call('cityjson_info', { dataset_id: opened.structuredContent.filename });
   assert.equal(inspected.structuredContent.cityObjectCount, 2);
+  const dataset_id = imported.structuredContent.datasetId;
+  const stats = await gateway.call('cityjson_statistics', { dataset_id, filter: { id_contains: 'BUILD', lods: ['2.2'] } });
+  assert.equal(stats.structuredContent.totalMatched, 1);
+  assert.equal(stats.structuredContent.attributes.find(row => row.name === 'yearOfConstruction').mean, 2020);
+  const history = await gateway.call('cityjson_history', { dataset_id });
+  assert.equal(history.structuredContent.versions[0].filename, dataset_id);
+  const diff = await gateway.call('cityjson_compare', { dataset_id, baseline: opened.structuredContent.filename });
+  assert.equal(diff.structuredContent.counts.unchanged, 2);
   const downloaded = await gateway.call('cityjson_download', { dataset_id: imported.structuredContent.datasetId });
   assert.equal(downloaded.isError, false);
   assert.equal(downloaded.downloads.length, 1);

@@ -1,8 +1,13 @@
 import * as z from 'zod/v4';
 import { registerDownloads } from './downloads.mjs';
 import { jsonResult, errorResult } from '../util/mcp-result.mjs';
-import { queryCityObjects, objectBBox, attributesSchema, bboxSchema as bbox } from '../core/cityjson-native.mjs';
+import { queryCityObjects, objectBBox, filterFields, filterSchema, matchingObjects, bboxSchema as bbox } from '../core/cityjson-native.mjs';
+import { statistics, compareModels, selectionRoots } from '../core/analysis.mjs';
 
+const page = {
+  limit: z.number().int().min(1).max(500).default(100),
+  offset: z.number().int().min(0).default(0)
+};
 const datasetId = z.string().min(3).describe('Filename returned by cityjson_open, cityjson_import, or a transformation. Internal dataset handles also work for compatibility.');
 const dbConnection = z.object({
   host: z.string().min(1),
@@ -145,27 +150,45 @@ export function registerTools(server, deps) {
   server.registerTool('cityjson_get_object', {
     title: 'Get CityObject',
     description: 'Return one complete CityObject and a computed real-world bounding box derived from referenced vertices.',
-    inputSchema: z.object({ dataset_id: datasetId, object_id: z.string().min(1) })
-  }, safe(async ({ dataset_id, object_id }) => {
+    inputSchema: z.object({ dataset_id: datasetId, object_id: z.string().min(1), include_children: filterFields.include_children })
+  }, safe(async ({ dataset_id, object_id, include_children }) => {
     const json = await dm.load(dataset_id);
     const object = json.CityObjects[object_id];
     if (!Object.hasOwn(json.CityObjects, object_id)) throw new Error(`CityObject not found: ${object_id}`);
-    return jsonResult({ id: object_id, bbox: objectBBox(json, object), object });
+    return jsonResult({ id: object_id, bbox: objectBBox(json, object, include_children), object });
   }));
 
   server.registerTool('cityjson_query', {
     title: 'Query CityObjects',
-    description: 'Query CityObjects natively by IDs, types, 2D bbox and attribute predicates. Attribute predicates support eq, neq, gt, gte, lt, lte, contains and in.',
+    description: 'Query CityObjects by IDs, ID substring, types, LoDs, 2D bbox and attribute predicates. Attribute predicates support eq, neq, gt, gte, lt, lte, contains and in.',
     inputSchema: z.strictObject({
       dataset_id: datasetId,
-      ids: z.array(z.string().min(1)).min(1).optional(),
-      types: z.array(z.string().min(1)).min(1).optional(),
-      bbox: bbox.optional(),
-      attributes: attributesSchema.optional(),
+      ...filterFields,
       limit: z.number().int().min(1).max(5000).default(100),
       offset: z.number().int().min(0).default(0)
     })
   }, safe(async ({ dataset_id, ...query }) => jsonResult(queryCityObjects(await dm.load(dataset_id), query))));
+
+  server.registerTool('cityjson_statistics', {
+    title: 'Summarize objects and attributes',
+    description: 'Compute counts by type, LoD and geometry, decoded bounds, missing attributes and numeric ranges and means across every matching object. Only attribute rows are paginated.',
+    inputSchema: z.strictObject({ dataset_id: datasetId, filter: filterSchema.optional(), ...page })
+  }, safe(async ({ dataset_id, ...options }) => jsonResult(statistics(await dm.load(dataset_id), options))));
+
+  server.registerTool('cityjson_compare', {
+    title: 'Compare two datasets',
+    description: 'Compare a baseline file with the current file by CityObject ID. Count additions, removals and changes, list changed fields and report dataset-level differences. Coordinates are decoded without reprojection.',
+    inputSchema: z.strictObject({ baseline: datasetId.describe('Earlier filename used for comparison.'), dataset_id: datasetId, ...page })
+  }, safe(async ({ baseline, dataset_id, ...options }) => {
+    const [before, after] = await Promise.all([dm.load(baseline), dm.load(dataset_id)]);
+    return jsonResult(compareModels(before, after, options));
+  }));
+
+  server.registerTool('cityjson_history', {
+    title: 'Trace dataset history',
+    description: 'List the current file and its ancestors, including operation, creation time and parent filenames. Use these filenames to compare or retrieve earlier versions.',
+    inputSchema: z.strictObject({ dataset_id: datasetId, ...page })
+  }, safe(async ({ dataset_id, ...options }) => jsonResult(dm.history(dataset_id, options))));
 
   server.registerTool('cityjson_validate_schema', {
     title: 'Validate CityJSON syntax and schema',
@@ -217,7 +240,7 @@ export function registerTools(server, deps) {
 
   server.registerTool('cityjson_subset', {
     title: 'Create CityJSON subset',
-    description: 'Create a derived CityJSON subset with cjio using exactly one of IDs, bbox, radius, random count, CityObject types or invalid_geometry. Use cityjson_query first to combine criteria. Returns a new filename.',
+    description: 'Create a derived CityJSON subset with cjio using exactly one of IDs, bbox, radius, random count, CityObject types, invalid_geometry or filter. Use filter to combine query conditions across all pages. ID, type and filter selections keep whole parent families. Returns a new filename.',
     inputSchema: z.strictObject({
       dataset_id: datasetId,
       ids: z.array(z.string().min(1)).min(1).optional(),
@@ -225,15 +248,18 @@ export function registerTools(server, deps) {
       radius: z.tuple([z.number(), z.number(), z.number().positive()]).optional(),
       random: z.number().int().positive().optional(),
       types: z.array(z.string().min(1)).min(1).optional(),
+      filter: filterSchema.optional().describe('Combine query conditions over every matching object. Omit limit and offset.'),
       invalid_geometry: z.boolean().optional().describe('Run val3dity and use all invalid object IDs, even when the displayed report was shortened.'),
       exclude: z.boolean().default(false)
     })
-  }, safe(async ({ dataset_id, invalid_geometry, ...options }, ctx) => {
+  }, safe(async ({ dataset_id, invalid_geometry, filter, ...options }, ctx) => {
+    const selectors = [options.ids, options.types, options.bbox, options.radius, options.random, invalid_geometry, filter];
+    if (selectors.filter(Boolean).length !== 1) {
+      throw new Error('Choose exactly one subset selector. Use filter to combine query conditions.');
+    }
+    const command = commandOptions(ctx);
     if (invalid_geometry) {
-      if (options.ids || options.bbox || options.types || options.random || options.radius) {
-        throw new Error('Use invalid_geometry as the only subset selector');
-      }
-      const result = await val3dity.validate(dataset_id, commandOptions(ctx));
+      const result = await val3dity.validate(dataset_id, command);
       const ids = result.reportSummary?.invalidObjectIds;
       if (result.valid === null || !ids || ids.length !== result.reportSummary.invalidFeatureCount) {
         throw new Error('Could not obtain a complete set of invalid object IDs');
@@ -241,8 +267,24 @@ export function registerTools(server, deps) {
       if (!ids.length) throw new Error('No invalid object IDs were reported');
       options.ids = ids;
     }
-    const r = await cjio.subset(dataset_id, options, commandOptions(ctx));
-    return jsonResult({ ...r.derived, backend: 'cjio', command: commandSummary(r.result) });
+    let matchedCount;
+    if (filter || options.types || options.ids) {
+      const model = await dm.load(dataset_id);
+      const conditions = filter || { types: options.types };
+      const matched = new Set(options.ids || Array.from(matchingObjects(model, conditions), match => match.id));
+      matchedCount = matched.size;
+      if (!matchedCount) throw new Error('No objects match the supplied filter');
+      options = { ids: selectionRoots(model, matched), exclude: options.exclude };
+      command.validate = output => {
+        for (const id of matched) {
+          if (Object.hasOwn(output.CityObjects, id) === options.exclude) {
+            throw new Error('The subset did not preserve the requested selection for ' + id);
+          }
+        }
+      };
+    }
+    const r = await cjio.subset(dataset_id, options, command);
+    return jsonResult({ ...r.derived, matchedCount, backend: 'cjio', command: commandSummary(r.result) });
   }));
 
   server.registerTool('cityjson_filter_lod', {

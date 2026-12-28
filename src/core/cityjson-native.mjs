@@ -54,7 +54,7 @@ export function vertexBounds(cityjson) {
   return cityjson.vertices.length ? bounds : null;
 }
 
-export function objectBBox(cityjson, cityObject) {
+export function objectBBox(cityjson, cityObject, includeChildren = false) {
   const bounds = emptyBounds();
   function visit(value) {
     if (Array.isArray(value)) {
@@ -65,7 +65,19 @@ export function objectBBox(cityjson, cityObject) {
       throw new Error('Invalid geometry or vertex index in object boundaries');
     }
   }
-  for (const geom of cityObject.geometry || []) visit(geom.boundaries);
+  const pending = [cityObject];
+  const visited = new Set();
+  while (pending.length) {
+    const current = pending.pop();
+    if (visited.has(current)) continue;
+    visited.add(current);
+    for (const geom of current.geometry || []) visit(geom.boundaries);
+    if (!includeChildren) continue;
+    for (const id of current.children || []) {
+      if (!Object.hasOwn(cityjson.CityObjects, id)) throw new Error('Missing child object ' + id);
+      pending.push(cityjson.CityObjects[id]);
+    }
+  }
   return bounds[0] === Infinity ? null : bounds;
 }
 
@@ -118,26 +130,51 @@ export function summarizeCityJSON(cityjson) {
   };
 }
 
-export function queryCityObjects(cityjson, query = {}) {
+export const filterFields = {
+  ids: z.array(z.string().min(1)).min(1).optional(),
+  id_contains: z.string().min(1).optional().describe('Case-insensitive substring of a CityObject ID.'),
+  types: z.array(z.string().min(1)).min(1).optional(),
+  lods: z.array(z.string().min(1)).min(1).optional().describe('Match any of these LoDs on the object itself.'),
+  bbox: bboxSchema.optional(),
+  include_children: z.boolean().optional().describe('Include descendant geometry when computing bounding boxes.'),
+  attributes: attributesSchema.optional()
+};
+
+export const filterSchema = z.strictObject(filterFields).refine(
+  filter => Object.keys(filter).some(key => key !== 'include_children'),
+  'Supply at least one filter condition'
+);
+
+export function* matchingObjects(cityjson, query = {}) {
+  const lods = query.lods && new Set(query.lods);
+  const fragment = query.id_contains?.toLowerCase();
   const ids = query.ids ? new Set(query.ids) : null;
   const types = query.types ? new Set(query.types) : null;
   const bbox = query.bbox === undefined ? null : bboxSchema.parse(query.bbox);
   const predicates = query.attributes === undefined ? [] : Object.entries(attributesSchema.parse(query.attributes));
+  for (const id of Object.keys(cityjson.CityObjects)) {
+    const obj = cityjson.CityObjects[id];
+    if (ids && !ids.has(id)) continue;
+    if (fragment && !id.toLowerCase().includes(fragment)) continue;
+    if (types && !types.has(obj.type)) continue;
+    if (lods && !obj.geometry?.some(g => g.lod != null && lods.has(String(g.lod)))) continue;
+    if (!matchesAttributes(obj.attributes, predicates)) continue;
+    let calculatedBBox = null;
+    if (bbox) {
+      calculatedBBox = objectBBox(cityjson, obj, query.include_children);
+      if (!calculatedBBox || !intersects2d(calculatedBBox, bbox)) continue;
+    }
+    yield { id, obj, calculatedBBox };
+  }
+}
+
+export function queryCityObjects(cityjson, query = {}) {
   const limit = Math.min(Math.max(query.limit || 100, 1), 5000);
   const offset = Math.max(query.offset || 0, 0);
   const matched = [];
   let totalMatched = 0;
 
-  for (const id of Object.keys(cityjson.CityObjects)) {
-    const obj = cityjson.CityObjects[id];
-    if (ids && !ids.has(id)) continue;
-    if (types && !types.has(obj.type)) continue;
-    if (!matchesAttributes(obj.attributes, predicates)) continue;
-    let calculatedBBox = null;
-    if (bbox) {
-      calculatedBBox = objectBBox(cityjson, obj);
-      if (!calculatedBBox || !intersects2d(calculatedBBox, bbox)) continue;
-    }
+  for (const { id, obj, calculatedBBox } of matchingObjects(cityjson, query)) {
     totalMatched++;
     if (totalMatched <= offset || matched.length >= limit) continue;
     matched.push({

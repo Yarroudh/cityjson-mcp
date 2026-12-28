@@ -90,12 +90,13 @@ function appendSurface(surface, vertices, positions) {
   return faces.length;
 }
 
-function objectMesh(id, object, vertices) {
+function objectMesh(id, object, vertices, lod) {
   const positions = [];
   const semanticColors = [];
   const triangleMetadata = [];
   let triangleCount = 0;
   for (const [geometryIndex, geometry] of (object.geometry || []).entries()) {
+    if (lod && String(geometry.lod) !== lod) continue;
     for (const record of geometrySurfaces(geometry)) {
       const added = appendSurface(record.surface, vertices, positions);
       const semantic = Number.isInteger(record.semanticIndex) ? geometry.semantics?.surfaces?.[record.semanticIndex] : null;
@@ -122,6 +123,38 @@ function objectMesh(id, object, vertices) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.userData = { id, object, triangleCount, triangleMetadata };
   return mesh;
+}
+
+function* pointAndLineObjects(id, object, vertices, lod) {
+  for (const [geometryIndex, shape] of (object.geometry || []).entries()) {
+    if (lod && String(shape.lod) !== lod) continue;
+    const points = shape.type === 'MultiPoint';
+    if (!points && shape.type !== 'MultiLineString') continue;
+    const positions = [];
+    function add(index) {
+      if (!Number.isInteger(index) || !vertices[index]) throw new Error('Invalid vertex on ' + id);
+      positions.push(...vertices[index].toArray());
+    }
+    if (points) {
+      for (const index of shape.boundaries) add(index);
+    } else {
+      for (const line of shape.boundaries) {
+        for (let i = 1; i < line.length; i++) {
+          add(line[i - 1]);
+          add(line[i]);
+        }
+      }
+    }
+    if (!positions.length) continue;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const color = TYPE_COLORS[object.type] ?? 0xb98b62;
+    const drawable = points
+      ? new THREE.Points(geometry, new THREE.PointsMaterial({ size: 9, sizeAttenuation: false, color }))
+      : new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color }));
+    drawable.userData = { id, object, geometryIndex };
+    yield drawable;
+  }
 }
 
 export class CityJsonViewer {
@@ -184,43 +217,64 @@ export class CityJsonViewer {
   }
 
   clear() {
+    this.model = null;
     this.clearSelection();
+    this.modelRadius = null;
     for (const child of [...this.modelGroup.children]) {
       child.geometry?.dispose();
       child.material?.dispose();
       this.modelGroup.remove(child);
     }
+    this.render();
   }
 
-  load(model) {
+  load(model, type = '', lod = '') {
     this.clear();
+    this.model = model;
     const vertices = transformedVertices(model);
     let triangles = 0;
     let renderedObjects = 0;
     for (const [id, object] of Object.entries(model.CityObjects || {})) {
-      const mesh = objectMesh(id, object, vertices);
-      if (!mesh) continue;
-      mesh.name = id;
-      this.modelGroup.add(mesh);
-      mesh.material.vertexColors = true;
-      triangles += mesh.userData.triangleCount;
-      renderedObjects++;
+      if (type && object.type !== type) continue;
+      const mesh = objectMesh(id, object, vertices, lod);
+      const primitives = [...pointAndLineObjects(id, object, vertices, lod)];
+      if (mesh) {
+        this.colorMesh(mesh);
+        triangles += mesh.userData.triangleCount;
+        primitives.push(mesh);
+      }
+      for (const primitive of primitives) {
+        primitive.name = id;
+        this.modelGroup.add(primitive);
+      }
+      if (primitives.length) renderedObjects++;
     }
-    if (!renderedObjects) throw new Error('No renderable surface or solid geometry was found in this dataset.');
-    this.fit();
+    if (renderedObjects) this.fit();
+    else this.render();
     this.onStats?.({ renderedObjects, totalObjects: Object.keys(model.CityObjects).length, triangles, vertices: vertices.length });
   }
 
-  fit() {
-    const box = new THREE.Box3().setFromObject(this.modelGroup);
+  focus(id) {
+    const objects = this.modelGroup.children.filter(child => child.userData.id === id);
+    if (!objects.length) return false;
+    const bounds = new THREE.Box3();
+    for (const object of objects) bounds.expandByObject(object);
+    this.fit(bounds);
+    this.selectIntersection({ object: objects[0] }, true);
+    return true;
+  }
+
+  fit(bounds) {
+    const box = bounds || new THREE.Box3().setFromObject(this.modelGroup);
     if (box.isEmpty()) return;
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
-    const radius = Math.max(size.length() * .5, .01);
+    const radius = size.length() * .5 || (this.modelRadius || 1) * .05;
+    if (!bounds) this.modelRadius = radius;
     const distance = radius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov * .5)) * 1.15;
     this.controls.target.copy(center);
     this.camera.position.copy(center).add(new THREE.Vector3(distance * .7, -distance, distance * .75));
-    this.camera.near = Math.max(distance / 1000, .001);
+    this.camera.near = Math.max(distance / 1000, 1e-10);
     this.camera.far = distance * 100;
     this.camera.updateProjectionMatrix();
     this.controls.maxDistance = distance * 12;
@@ -228,8 +282,16 @@ export class CityJsonViewer {
     this.render();
   }
 
+  colorMesh(mesh) {
+    const semantic = this.selectionMode === 'surface';
+    mesh.material.vertexColors = semantic;
+    mesh.material.color.setHex(semantic ? 0xffffff : TYPE_COLORS[mesh.userData.object.type] ?? 0xb98b62);
+    mesh.material.needsUpdate = true;
+  }
+
   setSelectionMode(mode) {
     this.selectionMode = mode === 'surface' ? 'surface' : 'object';
+    for (const mesh of this.modelGroup.children) if (mesh.isMesh) this.colorMesh(mesh);
     this.clearSelection();
     this.render();
   }
@@ -240,6 +302,10 @@ export class CityJsonViewer {
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
+    const pixel = 2 * this.camera.position.distanceTo(this.controls.target) *
+      Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / rect.height;
+    this.raycaster.params.Points.threshold = pixel * 6;
+    this.raycaster.params.Line.threshold = pixel * 4;
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const intersection = this.raycaster.intersectObjects(this.modelGroup.children, false)[0];
     if (!intersection) {
@@ -249,19 +315,27 @@ export class CityJsonViewer {
     this.selectIntersection(intersection);
   }
 
-  selectIntersection(intersection) {
+  selectIntersection(intersection, wholeObject = false) {
     this.clearSelection(false);
     const mesh = intersection.object;
     const metadata = mesh.userData.triangleMetadata?.[intersection.faceIndex] || {};
     this.selectedMesh = mesh;
     const object = mesh.userData.object;
-    if (this.selectionMode === 'object') {
-      const geometry = mesh.geometry.clone();
-      const material = this.highlightMaterial();
-      this.selectionMesh = new THREE.Mesh(geometry, material);
-      this.selectionMesh.renderOrder = 10;
+    if (wholeObject || this.selectionMode === 'object' || !mesh.isMesh) {
+      this.selectionMesh = new THREE.Group();
+      for (const part of this.modelGroup.children) {
+        if (part.userData.id !== mesh.userData.id) continue;
+        const style = { color: 0xffb45f, depthTest: false, transparent: true };
+        const highlight = part.isPoints
+          ? new THREE.Points(part.geometry, new THREE.PointsMaterial({ ...style, size: 12, sizeAttenuation: false }))
+          : part.isLineSegments ? new THREE.LineSegments(part.geometry, new THREE.LineBasicMaterial(style))
+          : new THREE.Mesh(part.geometry, this.highlightMaterial());
+        highlight.renderOrder = 10;
+        this.selectionMesh.add(highlight);
+      }
       this.scene.add(this.selectionMesh);
-      this.onSelect?.({ id: mesh.userData.id, object });
+      const geometryIndex = mesh.userData.geometryIndex ?? metadata.geometryIndex;
+      this.onSelect?.({ id: mesh.userData.id, object, geometryIndex, geometry: object.geometry?.[geometryIndex] });
     } else {
       const source = mesh.geometry.getAttribute('position');
       const sameBoundary = candidate => candidate.geometryIndex === metadata.geometryIndex
@@ -297,8 +371,14 @@ export class CityJsonViewer {
     this.selectedMesh = null;
     if (this.selectionMesh) {
       this.scene.remove(this.selectionMesh);
-      this.selectionMesh.geometry.dispose();
-      this.selectionMesh.material.dispose();
+      // Object highlights borrow source geometry. Surface highlights own a
+      // new buffer for the selected triangles.
+      if (this.selectionMesh.isGroup) {
+        for (const child of this.selectionMesh.children) child.material.dispose();
+      } else {
+        this.selectionMesh.geometry.dispose();
+        this.selectionMesh.material.dispose();
+      }
       this.selectionMesh = null;
     }
     if (notify) this.onSelect?.(null);

@@ -18,7 +18,7 @@ CityJSON MCP gives an AI client controlled access to CityJSON inspection, valida
 
 ## What the project provides
 
-CityJSON MCP exposes 38 user-facing tools through the Model Context Protocol, including direct upload in MCP Apps compatible clients. Together they can:
+CityJSON MCP exposes 41 user-facing tools through the Model Context Protocol, including direct upload in MCP Apps compatible clients. Together they can:
 
 * Import CityJSON through an in-chat file picker, complete small JSON text, an inbox, or an allowed path.
 * Inspect metadata, object types, attributes, levels of detail, and individual CityObjects.

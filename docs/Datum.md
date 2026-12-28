@@ -1,8 +1,8 @@
 # Datum
 
-Datum is the browser application included with CityJSON MCP. It lets a user import a CityJSON file, discuss its contents with a language model, run the 37 MCP tools, inspect the current result in three dimensions, and download source or derived datasets.
+Datum is the browser application included with CityJSON MCP. It lets a user import a CityJSON file, discuss its contents with a language model, run the 40 MCP tools, inspect the current result in three dimensions, and download source or derived datasets.
 
-The language model must support tool calls. Datum supports Ollama, OpenRouter, OpenAI compatible services, and Anthropic.
+The Explore dialog and 3D viewer work without a language model. Chat requires a model with tool support. Datum supports Ollama, OpenRouter, OpenAI compatible services, and Anthropic.
 
 ## Interface overview
 
@@ -32,6 +32,22 @@ Only JSON files are accepted by the browser interface. The upload count and size
 
 Datum uploads files directly through its browser interface. The separate [MCP Apps upload panel](CityJSON-MCP-Tools#cityjson_upload) is for Claude Desktop and other compatible MCP clients.
 
+## Explore a dataset without chat
+
+Import a file and select **Explore** in the header. Each action uses the current dataset. Closing the dialog cancels a pending Explorer operation.
+
+| Section | What you can do |
+|---|---|
+| Objects | Filter by part of an ID, object type, LoD, attribute value and bounding box. Expand an ID for its attributes or select **View** to focus it in 3D. |
+| Statistics | See counts by type, LoD and geometry, coordinate bounds, missing and null values, and numeric ranges and means across all matching objects. |
+| Validate | Run both validators, inspect separate verdicts and jump to affected objects. Open invalid geometry as a separate subset when the validator provides usable IDs. |
+| Versions | Trace parent files, download an earlier version or compare against an ancestor or another open file. |
+| Export | Prepare and download CityJSONSeq, OBJ, GLB, STL, B3DM or CityGML files. |
+
+Apply a filter in **Objects** or **Statistics** to enable **Open subset**. This creates a separate conversation for all matching object families, including matches beyond the visible page. The source conversation stays available. Validation, version comparison and export operate on the whole active file. Open a subset first to apply them to the selection.
+
+A number such as `2020` matches a numeric attribute. Enter `"2020"` to match a string. Bounding boxes use the dataset CRS. Choose **Include child geometry** to find parents whose spatial extent comes from descendants.
+
 ## Conversation workspace
 
 ![Datum conversation workspace](assets/datum-conversation.png)
@@ -53,7 +69,7 @@ Suggested questions are shortcuts. Selecting one places the prompt in the compos
 
 1. Datum sends the user message, browser client identifier, conversation identifier, and current dataset handle to the server.
 2. The server restores the matching conversation history and attaches the active dataset context.
-3. The selected language model receives the 37 MCP tool schemas.
+3. The selected language model receives the 40 MCP tool schemas.
 4. The model can call one or more tools over several rounds.
 5. Datum streams status updates, text, tool starts, progress, and tool completion events to the browser.
 6. If a transformation returns a new CityJSON file, that file becomes the current conversation state.
@@ -67,7 +83,7 @@ Only one response can run at a time for a conversation. A running response can b
 
 Open the CityJSON MCP selector to see all available actions. The header reports backend readiness. A complete installation reports five available external backends.
 
-Each row shows the exact MCP tool name and a short description. Selecting a row opens its parameter documentation. Opening the catalog does not execute a tool. Tools are executed when the language model requests them during a conversation.
+Search the catalog by name, description or category. Each row shows the exact MCP tool name and a short description. Selecting a row opens its parameter documentation. Opening the catalog does not execute a tool. Run actions directly in Explore or through chat.
 
 For complete behavior and workflow information, see the [CityJSON MCP tools reference](CityJSON-MCP-Tools).
 
@@ -96,7 +112,9 @@ The viewer supports:
 * Orbit with pointer drag.
 * Zoom with the scroll wheel.
 * Pan with the secondary pointer button.
-* Fit the complete dataset in view.
+* Fit the visible geometry in view and filter by type and LoD without modifying the dataset.
+* Inspect points, lines, surfaces and solids. Geometry templates are not expanded.
+* Zoom to a selection or choose **Ask about object** to insert its ID into the chat draft.
 * Select a CityObject.
 * Switch to semantic surface selection.
 * Inspect object type, geometry type, level of detail, attributes, relationships, and semantic surface values.
@@ -222,6 +240,6 @@ Request the download again. Temporary download identifiers expire after thirty m
 
 ## Next steps
 
-* Review all [37 MCP tools](CityJSON-MCP-Tools).
+* Review all [40 MCP tools](CityJSON-MCP-Tools).
 * Read installation and provider examples in the [README](https://github.com/Yarroudh/cityjson-mcp#readme).
 * Report problems through the [issue tracker](https://github.com/Yarroudh/cityjson-mcp/issues).

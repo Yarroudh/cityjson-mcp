@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/Node.js-20%2B-339933.svg" alt="Node.js 20 or newer">
   <img src="https://img.shields.io/badge/CityJSON-2.0.2-e0a05b.svg" alt="CityJSON 2.0.2">
-  <img src="https://img.shields.io/badge/MCP_tools-38-5c6ac4.svg" alt="38 MCP tools">
+  <img src="https://img.shields.io/badge/MCP_tools-41-5c6ac4.svg" alt="41 MCP tools">
   <a href="https://hub.docker.com/r/yarroudh/cityjson-mcp"><img src="https://img.shields.io/badge/Docker-yarroudh%2Fcityjson--mcp-2496ed.svg" alt="Docker image"></a>
   <a href="https://doi.org/10.5281/zenodo.22151334"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.22151334.svg" alt="DOI"></a>
   <a href="https://github.com/Yarroudh/cityjson-mcp/wiki"><img src="https://img.shields.io/badge/docs-Wiki-181717.svg" alt="Wiki"></a>
@@ -95,7 +95,7 @@ The following video is a demo of Datum, the chat application in this repository.
 
 ## Quick start: Datum chat application
 
-Datum is the official AI client provided with CityJSON MCP toolbox. It accepts CityJSON attachments in the browser, and lets a configured LLM model call the CityJSON tools to process datasets and answer user questions.
+Import a CityJSON file and choose **Explore** to browse objects, compute statistics, check validity, compare versions and export files. These actions run locally through MCP without a chat model. **View model** opens the 3D viewer with type and LoD filters. To ask questions in natural language, choose **Add a model**.
 
 For a complete visual tour of the interface and its behavior, see the [Datum guide](docs/Datum.md).
 
@@ -105,7 +105,7 @@ For every supported setup path and environment option, see [Installation and con
 
 - Docker Desktop or Docker Engine with Docker Compose.
 - Node.js 20 or newer.
-- An API key for a cloud model that supports tool calls, or a local Ollama model.
+- For chat, an API key for a cloud model that supports tool calls, or a local Ollama model.
 
 > Datum supports local Ollama models. However, for optimal performance and reliability, we recommend using a cloud model. Local models may encounter memory constraints, particularly with larger workloads, and have not yet been extensively tested.
 
@@ -123,7 +123,7 @@ Copy the example file:
 cp .env.example .env
 ```
 
-Set these values before starting Datum:
+For local exploration you can leave the key blank and run `npm run chat`. To configure chat with OpenRouter, set the following values in `.env`.
 
 ```dotenv
 MODEL_PROVIDER=openrouter
@@ -435,7 +435,7 @@ flowchart LR
 
 ## Tool catalog
 
-The standalone server exposes 38 tools to users. Datum uses its 37 tools and its own browser upload.
+The standalone server exposes 41 tools to users. Datum uses 40 tools and its own browser upload.
 
 For complete parameter schemas, backend behavior, return values, and example workflows, see the [CityJSON MCP tools reference](docs/CityJSON-MCP-Tools.md).
 
@@ -454,7 +454,10 @@ For complete parameter schemas, backend behavior, return values, and example wor
 | `cityjson_info` | native | Return version, counts, LoDs, attributes, metadata, transform, and extensions. |
 | `cityjson_list_objects` | native | List CityObjects with pagination and type filters. |
 | `cityjson_get_object` | native | Return one CityObject and its computed bounding box. |
-| `cityjson_query` | native | Query by IDs, types, bounding box, and attribute predicates. |
+| `cityjson_query` | native | Filter by ID, ID substring, type, LoD, bounding box and attributes. |
+| `cityjson_statistics` | native | Summarize all matches, geometry, extent, attribute coverage and numeric values. |
+| `cityjson_compare` | native | Compare two files by object ID and decoded geometry. |
+| `cityjson_history` | native | Trace operations and parent files through transformations and merges. |
 
 ### Validation
 
@@ -470,7 +473,7 @@ Each tool in this table returns a new filename for the derived CityJSON file.
 
 | Tool | Backend | Purpose |
 |---|---|---|
-| `cityjson_subset` | cjio | Select or exclude by IDs, type, bounding box, radius, random count, or invalid geometry. Choose one selector. |
+| `cityjson_subset` | cjio | Select or exclude by IDs, type, bounding box, radius, random count, invalid geometry or a combined query filter. Choose one selector. |
 | `cityjson_filter_lod` | cjio | Keep one level of detail. |
 | `cityjson_reproject` | cjio | Transform coordinates to a target EPSG CRS. |
 | `cityjson_assign_crs` | cjio | Assign an EPSG CRS without changing coordinates. |
@@ -524,7 +527,7 @@ Expected tools: `cityjson_open`, `cityjson_validate`.
 
 > In `model.city.json`, keep Building and BuildingPart objects inside bbox `[85000, 446000, 86000, 447000]`, keep LoD 2.2, reproject to EPSG:28992, validate the result, and give me the resulting file.
 
-Use `cityjson_query` to combine type and bounding box filters. Collect IDs from every result page before calling `cityjson_subset`.
+Use `cityjson_query` to preview matches. Pass the same conditions to `cityjson_subset.filter` to select all matches and their families across all pages.
 
 Expected tools: `cityjson_open`, `cityjson_query`, `cityjson_subset`, `cityjson_filter_lod`, `cityjson_reproject`, `cityjson_validate`, `cityjson_download`.
 
@@ -686,7 +689,7 @@ Check server and browser JavaScript syntax with the following command.
 npm run check
 ```
 
-Build the current checkout and check the bundled executables. The offline integration test uses a disposable container to check validation, invalid object selection, coordinate precision, all five export formats and CityGML conversion. It does not connect to a database.
+Build the current checkout and check the bundled executables. The offline integration test uses a disposable container to check filtering, statistics, version comparisons, validation, invalid object selection, coordinate precision, all five export formats and CityGML conversion. It does not connect to a database.
 
 ```bash
 npm run docker:build
@@ -700,7 +703,7 @@ npm run docker:check
 
 - Dataset handles are restored after a restart when the managed workspace is persisted. Without a persistent workspace, opened and derived files from the old container are unavailable.
 - Native inspection loads regular CityJSON files into memory.
-- `cityjson_query` computes bounding boxes from geometry stored directly on each object. It does not combine all child geometry into a parent bounding box.
+- Bounding boxes use directly referenced vertices by default. Set `include_children: true` to include descendants. Geometry instances contribute their anchor points only.
 - Specification, schema, and extension lookup tools require network access, except for `cityjson_spec_outline`.
 - Derived workspace files are not deleted automatically.
 - The bundled cjdb cannot import `MultiPoint` geometry. Exclude affected objects from the import using a subset.

@@ -63,7 +63,7 @@ test('README lists every registered MCP tool', async () => {
   ]);
   const names = [...registration.matchAll(/server\.registerTool\('([^']+)'/g)].map(match => match[1]);
   names.push('cityjson_upload');
-  assert.equal(names.length, 38);
+  assert.equal(names.length, 41);
   for (const name of names) assert.match(readme, new RegExp(`\\b${name}\\b`), `${name} must be documented`);
 });
 
@@ -75,7 +75,7 @@ test('detailed tool reference documents every registered MCP tool exactly once',
   const registered = [...registration.matchAll(/server\.registerTool\('([^']+)'/g)].map(match => match[1]);
   registered.push('cityjson_upload');
   const documented = [...reference.matchAll(/^### `([^`]+)`$/gm)].map(match => match[1]);
-  assert.equal(registered.length, 38);
+  assert.equal(registered.length, 41);
   assert.deepEqual(documented.sort(), registered.sort());
   assert.match(reference, /parameters/i);
   assert.match(reference, /how it works/i);
