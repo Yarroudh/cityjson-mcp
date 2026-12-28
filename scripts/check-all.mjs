@@ -7,12 +7,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 function walk(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : walk(p);
-    return entry.isFile() && p.endsWith('.mjs') ? [p] : [];
+    if (entry.isDirectory()) return ['node_modules', '.git', 'input', '.cityjson-mcp-workspace'].includes(entry.name) ? [] : walk(p);
+    return entry.isFile() && /\.m?js$/.test(p) ? [p] : [];
   });
 }
 
-for (const file of walk(root)) {
+const files = walk(root);
+for (const file of files) {
   execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
 }
-console.log(`Syntax-checked ${walk(root).length} .mjs files.`);
+console.log(`Syntax-checked ${files.length} JavaScript files.`);

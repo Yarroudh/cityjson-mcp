@@ -16,15 +16,17 @@ export class Val3dityAdapter {
     const result = await runCommand(this.bin, args, { allowNonZero: true, signal: options.signal });
     let report = null;
     try { report = JSON.parse(await fs.readFile(reportPath, 'utf8')); } catch {}
-    const reportValid = report && typeof report === 'object'
+    const reportValid = !result.signal && report && typeof report === 'object'
       ? inferValidity(report)
       : null;
     return {
       datasetId,
       validator: 'val3dity',
-      valid: reportValid ?? result.code === 0,
+      valid: reportValid,
+      signal: result.signal,
+      error: reportValid === null ? 'val3dity did not produce a usable validation report' : undefined,
       exitCode: result.code,
-      reportPath,
+      reportPath: report ? reportPath : undefined,
       report,
       reportSummary: summarizeReport(report),
       stdout: result.stdout.trim(),
@@ -37,7 +39,7 @@ export class Val3dityAdapter {
 export function summarizeReport(report) {
   if (!report || typeof report !== 'object') return null;
   const invalidFeatures = (Array.isArray(report.features) ? report.features : [])
-    .filter(feature => feature?.validity === false || (Array.isArray(feature?.errors) && feature.errors.length > 0))
+    .filter(feature => feature?.validity === false || feature?.valid === false || (Array.isArray(feature?.errors) && feature.errors.length > 0))
     .map(feature => {
       const errors = Array.isArray(feature.errors) ? feature.errors : [];
       const grouped = new Map();
@@ -67,12 +69,13 @@ export function summarizeReport(report) {
   };
 }
 
-function inferValidity(report) {
-  if (typeof report.valid === 'boolean') return report.valid;
-  if (Array.isArray(report.errors)) return report.errors.length === 0;
-  if (Array.isArray(report.features)) {
-    const hasInvalid = report.features.some(f => f.valid === false || (Array.isArray(f.errors) && f.errors.length));
-    return !hasInvalid;
+export function inferValidity(report) {
+  for (const errors of [report.dataset_errors, report.all_errors, report.errors]) {
+    if (Array.isArray(errors) && errors.length) return false;
   }
+  if (Array.isArray(report.features) && report.features.some(f =>
+    f?.validity === false || f?.valid === false || f?.errors?.length)) return false;
+  if (typeof report.validity === 'boolean') return report.validity;
+  if (typeof report.valid === 'boolean') return report.valid;
   return null;
 }

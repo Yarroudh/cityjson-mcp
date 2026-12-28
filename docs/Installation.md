@@ -232,6 +232,7 @@ npm run docker:cache:val3dity
 npm run docker:cache:cjval
 npm run docker:build
 npm run docker:doctor
+npm run docker:check
 ```
 
 The separate cache commands preserve the expensive compiler stages. The final image is tagged `yarroudh/cityjson-mcp:latest`.
@@ -354,6 +355,7 @@ Set the executable path in `.env`:
 
 ```dotenv
 CJIO_BIN=/absolute/path/to/cityjson-mcp/.venv-cjio/bin/cjio
+CJIO_PYTHON=/absolute/path/to/cityjson-mcp/.venv-cjio/bin/python
 ```
 
 The explicit triangle source revision matches the Docker image and enables triangulation where a packaged wheel is unavailable. It requires Git and a working native compiler toolchain.
@@ -366,7 +368,7 @@ Do not install cjdb into the cjio environment. The tested cjdb release requires 
 python3 -m venv .venv-cjdb
 source .venv-cjdb/bin/activate
 python -m pip install --upgrade pip
-python -m pip install "cjdb==2.3.0"
+python -m pip install "cjdb==2.3.0" "SQLAlchemy==2.0.59"
 deactivate
 ```
 
@@ -374,7 +376,7 @@ deactivate
 CJDB_BIN=/absolute/path/to/cityjson-mcp/.venv-cjdb/bin/cjdb
 ```
 
-The official cjdb project also recommends an isolated Python environment.
+The Docker build pins the same SQLAlchemy version. Rebuild existing images to apply this dependency change. The backend availability check only probes the CLI. A database round trip also requires a running PostgreSQL server with PostGIS.
 
 ### Install cjval
 
@@ -545,6 +547,7 @@ Datum also recognizes `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, and `ANTHROPIC_API
 | `CITYJSON_MCP_MAX_DIRECT_UPLOAD_BYTES` | 100 MiB | Limit for the in-chat file picker upload |
 | `CITYJSON_MCP_MAX_DOWNLOAD_BYTES` | 25 MiB | Standalone inline download limit |
 | `CJIO_BIN` | `cjio` | cjio executable or absolute path |
+| `CJIO_PYTHON` | Automatic in Docker | Python in the cjio environment. Takes precedence over `CJIO_BIN` and avoids rounding small coordinate scales to zero. |
 | `CJVAL_BIN` | `cjval` | cjval executable or absolute path |
 | `VAL3DITY_BIN` | `val3dity` | val3dity executable or absolute path |
 | `CITYGML_TOOLS_BIN` | `citygml-tools` | CityGML Tools executable or absolute path |
@@ -576,6 +579,7 @@ git pull
 npm install
 npm run docker:build
 npm run docker:doctor
+npm run docker:check
 npm run chat:stop
 npm run chat
 ```

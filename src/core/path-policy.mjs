@@ -41,14 +41,30 @@ export class PathPolicy {
 
   assertWritable(outputPath) {
     const resolved = path.resolve(outputPath);
-    const parent = path.dirname(resolved);
-    const inAllowedRoot = this.roots.some(root => resolved === root || resolved.startsWith(root + path.sep));
-    const inWorkspace = resolved === this.workspace || resolved.startsWith(this.workspace + path.sep);
-    if (!inAllowedRoot && !inWorkspace) {
-      throw new Error(`Output path is outside allowed roots: ${resolved}`);
+    const roots = [this.workspace, ...this.roots].filter(root => fs.existsSync(root));
+    const root = roots.find(root => resolved.startsWith(root + path.sep));
+    if (!root) throw new Error(`Output path is outside allowed roots: ${resolved}`);
+    const parts = path.relative(root, resolved).split(path.sep);
+    let directory = fs.realpathSync(root);
+    for (const part of parts.slice(0, -1)) {
+      directory = path.join(directory, part);
+      try { fs.mkdirSync(directory); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      if (!fs.lstatSync(directory).isDirectory()) throw new Error('Output directory must not be a symlink or file');
     }
-    fs.mkdirSync(parent, { recursive: true });
-    return resolved;
+    const output = path.join(directory, parts.at(-1));
+    const relative = path.relative(fs.realpathSync(this.workspace), output);
+    const [first] = relative.split(path.sep);
+    if (/^\.datasets(?:\.json)?$/i.test(first) ||
+        /^(?:open|upload|import)-[a-f0-9]{8}-/i.test(first) ||
+        /^derived-[a-f0-9-]{36}\./i.test(first) ||
+        /^(?:collect|cjdb-export)-\d+-[a-f0-9]+\./i.test(first) ||
+        /^(?:citygml-to-cityjson|cityjson-to-citygml)-[a-f0-9]{8}$/i.test(first) ||
+        /^export-[a-z0-9]{6}$/i.test(first)) {
+      throw new Error('Cannot write to managed workspace files');
+    }
+    if (fs.lstatSync(output, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('Output file must not be a symlink');
+    return output;
   }
 
   workspacePath(name) {

@@ -63,6 +63,8 @@ Tools do not normally invoke other MCP tools. Instead, the client chains tools i
 
 ### Validation
 
+A report with an explicit verdict can be used even if a validator exits with a nonzero status. If it terminates on a signal or produces no usable verdict, the result has `valid: null` and an error. When either check is inconclusive, `cityjson_validate` returns `complete: false`, `valid: null` and both individual results.
+
 13. [`cityjson_validate_schema`](#cityjson_validate_schema)
 14. [`cityjson_validate_geometry`](#cityjson_validate_geometry)
 15. [`cityjson_validate`](#cityjson_validate)
@@ -202,7 +204,7 @@ Prepares a managed CityJSON dataset for delivery to the client.
 | `dataset_id` | string | yes | Filename returned by an open, import, or transformation tool. |
 | `filename` | string from 1 to 200 characters | no | Suggested download filename; unsafe characters are replaced. |
 
-**How it works:** resolves the managed file and creates a `cityjson://download/...` resource link. Datum's web host streams the file from its managed path. A standalone MCP client also receives the JSON as an embedded resource, provided it is below `CITYJSON_MCP_MAX_DOWNLOAD_BYTES` (25 MiB by default).
+**How it works:** resolves the managed file and creates a session-specific `cityjson://download/{token}/{name}` resource link readable with `resources/read`. Datum's web host streams the file from its managed path. A standalone MCP client also receives the JSON as an embedded resource, provided it is below `CITYJSON_MCP_MAX_DOWNLOAD_BYTES` (25 MiB by default).
 
 **Returns:** filename, MIME type, byte size, resource link and optionally embedded content.
 
@@ -292,17 +294,19 @@ Queries CityObjects by IDs, types, 2D spatial intersection and attribute predica
 | `ids` | string[] | no | all | Exact object IDs. |
 | `types` | string[] | no | all | Exact object types. |
 | `bbox` | `[minX,minY,maxX,maxY]` | no | none | 2D intersection box in the dataset CRS. |
-| `attributes` | object | no | `{}` | Attribute predicates described below. |
+| `attributes` | object | no | none | Attribute predicates described below. |
 | `limit` | integer from 1 to 5000 | no | `100` | Maximum returned records. |
 | `offset` | integer ≥ 0 | no | `0` | Matches to skip. |
 
-Attribute values can be matched directly or with `{eq}`, `{neq}`, `{gt}`, `{gte}`, `{lt}`, `{lte}`, `{contains}` or `{in: [...]}`. Multiple ID/type/spatial/attribute conditions are combined with AND. Bounding boxes are computed only when `bbox` is supplied and use directly referenced geometry.
+Scalar attribute values can be matched directly or with `{eq}`, `{neq}`, `{gt}`, `{gte}`, `{lt}`, `{lte}`, `{contains}` or `{in: [...]}`. Numeric comparisons require numbers. Empty filters, unknown operators and reversed bounding box limits are rejected. Multiple ID/type/spatial/attribute conditions are combined with AND. Bounding boxes are computed only when `bbox` is supplied and use directly referenced geometry.
 
 **Returns:** total count before pagination and compact object records. When spatial filtering is used, each record includes its calculated 3D bbox.
 
 **Use with:** prefer this over downloading/returning a whole model; pass matching IDs to `cityjson_subset`.
 
 ## Validation
+
+A report with an explicit verdict can be used even if a validator exits with a nonzero status. If it terminates on a signal or produces no usable verdict, the result has `valid: null` and an error. When either check is inconclusive, `cityjson_validate` returns `complete: false`, `valid: null` and both individual results.
 
 ### `cityjson_validate_schema`
 
@@ -315,7 +319,7 @@ Runs structural CityJSON validation with the official `cjval` command.
 | `dataset_id` | string | yes | none | Filename returned by an open, import, or transformation tool. |
 | `extension_schemas` | string[] | no | `[]` | Readable extension schema paths on the server. |
 
-**How it works:** executes cjval in report mode and supplies every allowed extension schema. Validator exit codes other than zero are captured as validation results rather than transport failures. Progress notifications are emitted when requested by the MCP client.
+**How it works:** executes cjval in report mode and supplies every allowed extension schema. Progress notifications are emitted when requested by the MCP client.
 
 **Returns:** `valid`, exit code, parsed report when available, fallback stdout/stderr and duration.
 
@@ -332,11 +336,11 @@ Runs CityJSON 3D geometry validation with `val3dity`.
 | `dataset_id` | string | yes | none | Filename returned by an open, import, or transformation tool. |
 | `verbose` | boolean | no | `false` | Request a verbose val3dity report. |
 
-**How it works:** writes a report JSON file in the managed workspace and parses it. Validation exit codes other than zero remain valid tool responses. It derives validity from the report when possible and builds a compact summary.
+**How it works:** writes a report JSON file in the managed workspace and parses it. It derives validity from the report when possible and builds a compact summary.
 
 **Returns:** validity, exit code, full report or path, standard output, standard error, duration and `reportSummary` with all invalid object IDs, error code counts and feature and primitive overviews.
 
-**Use with:** feed `reportSummary.invalidObjectIds` to `cityjson_subset` to isolate invalid objects.
+Datum sends up to 100 invalid features and IDs with a `truncated` flag. Use `cityjson_subset` with `invalid_geometry: true` to select the full set on the server.
 
 ### `cityjson_validate`
 
@@ -350,17 +354,17 @@ Runs complete structural and geometric validation concurrently.
 
 **How it works:** starts both validators in parallel, reports two progress steps, and uses `Promise.allSettled` so one backend failure does not erase the other result.
 
-**Returns:** `complete` only when both validators produced boolean validity; combined `valid` (`true`, `false`, or `null`); and separate `schema` and `geometry` results. The geometry result includes the complete summary of invalid IDs.
+**Returns:** `complete` only when both validators produced boolean validity; combined `valid` (`true`, `false`, or `null`); and separate `schema` and `geometry` results. Standalone clients receive the full geometry summary.
 
 **Use with:** recommended default validator after import or transformation. Use the individual tools when extension schemas or verbose geometry output are required.
 
 ## Transformation and export
 
-All transformation tools in this section use `cjio`, keep their source files unchanged, write a new workspace file and return its filename, except `cityjson_export`, which writes an external format and returns file paths.
+All transformation tools in this section use `cjio`, keep their source files unchanged, write a new workspace file and return its filename, except `cityjson_export`, which returns the generated files as downloads.
 
 ### `cityjson_subset`
 
-Creates a subset selected by one or more spatial, semantic or random criteria.
+Creates a subset using one selector.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---:|---|---|
@@ -370,9 +374,10 @@ Creates a subset selected by one or more spatial, semantic or random criteria.
 | `radius` | `[x,y,radius]` | conditionally | none | Center and positive radius. |
 | `random` | positive integer | conditionally | none | Random object count. |
 | `types` | string[] | conditionally | none | CityObject types supplied to the cjio type filter. |
+| `invalid_geometry` | boolean | conditionally | off | Set to `true` to run val3dity and use all reported invalid object IDs. |
 | `exclude` | boolean | no | `false` | Invert/exclude the selected set. |
 
-At least one of `ids`, `bbox`, `radius`, `random` or `types` must be provided. Multiple arguments are passed together to `cjio subset`; exact combination behavior follows cjio.
+Supply exactly one of `ids`, `bbox`, `radius`, `random`, `types` or `invalid_geometry: true`. To combine type, attribute and bounding box filters, use `cityjson_query`, collect IDs from every result page and pass them as `ids`. The invalid geometry selector fails if the ID list is empty or incomplete.
 
 **Returns:** new filename, dataset summary, backend and command summary.
 
@@ -401,7 +406,7 @@ Reprojects coordinates with `cjio crs_reproject`.
 | `epsg` | positive integer | yes | Target EPSG code. |
 | `digit` | integer from 1 to 12 | no | Coordinate precision supplied to cjio. |
 
-**How it works:** transforms coordinate values and updates CRS metadata.
+**How it works:** requires a source EPSG reference and checks the output CRS, coordinate scale, bounds and reported extent before registering the result.
 
 **Returns:** new filename and dataset summary plus command details.
 
@@ -547,14 +552,14 @@ Exports a managed CityJSON dataset to another file format.
 |---|---|---:|---|---|
 | `dataset_id` | string | yes | none | Source filename. |
 | `format` | enum | yes | none | `jsonl`, `obj`, `stl`, `glb` or `b3dm`. |
-| `destination` | string | yes | none | Writable output path on the server. |
+| `destination` | string | no | none | Optional server copy. Use a new filename with the selected format extension. |
 | `sloppy` | boolean | no | `false` | Enables the less robust cjio export behavior. |
 
-**How it works:** validates the destination, invokes cjio, then reports files that actually exist. OBJ export also checks for a sibling `.mtl` file.
+**How it works:** runs cjio in a new workspace directory and verifies that the output files are nonempty. OBJ exports include a separate `.mtl` file when generated. Existing server files are preserved.
 
-**Returns:** source filename, format, requested destination, produced files and command output.
+**Returns:** format, requested destination, produced files, download metadata and command output.
 
-**Important:** exported formats are not registered as CityJSON dataset handles. Use the host filesystem/output mount to retrieve them.
+Datum streams each output directly. Standalone clients receive session resource links for files within `CITYJSON_MCP_MAX_DOWNLOAD_BYTES`. Larger files have `available: false` in the download metadata. Use a mounted destination to retrieve them. Exports leave the current CityJSON dataset unchanged.
 
 ## CityGML and database
 
@@ -587,7 +592,7 @@ Converts a managed CityJSON dataset to CityGML.
 | `crs_name` | string | no | CRS name override supplied to the converter. |
 | `output_directory` | string | no | Writable destination directory; otherwise a unique workspace directory is used. |
 
-**How it works:** creates and validates the output directory, runs the converter, then recursively lists `.gml` and `.xml` outputs. The installed converter version controls the default encoding.
+**How it works:** stages the conversion in a fresh directory, attaches the generated `.gml` and `.xml` files and optionally copies them to the destination without overwriting existing files. The installed converter version controls the default encoding.
 
 **Returns:** source filename, output directory, produced files and command output.
 
@@ -607,7 +612,7 @@ Imports a managed dataset into PostgreSQL/PostGIS through cjdb.
 | `attribute_indexes` | string[] | no | `[]` | Full attribute indexes supplied to cjdb. |
 | `partial_attribute_indexes` | string[] | no | `[]` | Partial attribute indexes supplied to cjdb. |
 
-**How it works:** exports the dataset to a managed `.city.jsonl` file, then imports that file with the supplied connection options. Passwords come from `PGPASSWORD`.
+**How it works:** exports the dataset to a managed `.city.jsonl` file, then imports that file with the supplied connection options. Passwords come from `PGPASSWORD`. The bundled cjdb cannot handle `MultiPoint` geometry. The import identifies the affected object and stops before writing to the database.
 
 **Returns:** source filename, connection details without the password, intermediate CityJSONSeq path and command output.
 
@@ -632,7 +637,7 @@ Exports all objects or a subset defined by a SELECT query from cjdb.
 
 **Returns:** connection details without the password, CityJSONSeq path, optional `derived` dataset summary and command output.
 
-**Use with:** when collected, continue with `derived.filename`; with `collect: false`, consume the `.city.jsonl` file from the workspace/output environment.
+**Use with:** when collected, continue with `derived.filename`; with `collect: false`, download the attached `.city.jsonl` file.
 
 ## Specification, schemas and extensions
 
@@ -736,8 +741,7 @@ For a larger file: cityjson_upload(question) → choose the file in the panel
 
 ```text
 cityjson_validate(dataset_id=filename)
-  → read geometry.reportSummary.invalidObjectIds
-  → cityjson_subset(dataset_id=filename, ids)
+  → cityjson_subset(dataset_id=filename, invalid_geometry=true)
   → cityjson_download(dataset_id=derived_filename)
 ```
 
@@ -773,6 +777,7 @@ upload or open the file by name
 | `CITYJSON_MCP_MAX_DIRECT_UPLOAD_BYTES` | 100 MiB | In-chat file picker upload size limit. |
 | `CITYJSON_MCP_MAX_DOWNLOAD_BYTES` | 25 MiB | Standalone inline download limit. |
 | `CJIO_BIN` | `cjio` | cjio executable override. |
+| `CJIO_PYTHON` | Automatic in Docker | Python in the cjio environment for precise serialization and large ID selections. |
 | `CJVAL_BIN` | `cjval` | cjval executable override. |
 | `VAL3DITY_BIN` | `val3dity` | val3dity executable override. |
 | `CITYGML_TOOLS_BIN` | CityGML Tools | Converter executable override. |

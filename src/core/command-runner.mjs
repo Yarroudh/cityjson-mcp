@@ -46,6 +46,10 @@ export async function runCommand(command, args = [], options = {}) {
     child.stdout.on('data', chunk => { stdout = append(stdout, chunk); });
     child.stderr.on('data', chunk => { stderr = append(stderr, chunk); });
     child.on('error', reject);
+    child.stdin.on('error', error => {
+      // A CLI can exit early while receiving a CityJSONSeq stream.
+      if (error.code !== 'EPIPE') reject(error);
+    });
 
     if (options.stdin !== undefined) {
       child.stdin.end(options.stdin);
@@ -93,10 +97,11 @@ export async function executableStatus(command, versionArgs = ['--version']) {
   try {
     const result = await runCommand(command, versionArgs, { timeoutMs: 5000, allowNonZero: true, maxOutput: 64 * 1024 });
     return {
-      available: true,
+      available: result.code === 0,
+      error: result.code === 0 ? undefined : (result.stderr.trim() || `Probe failed (${result.signal || result.code})`),
       command,
       exitCode: result.code,
-      version: (result.stdout || result.stderr).trim().split('\n')[0] || null
+      version: result.code === 0 ? (result.stdout || result.stderr).trim().split('\n')[0] || null : null
     };
   } catch (error) {
     return { available: false, command, error: error.message };

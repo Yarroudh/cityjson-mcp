@@ -46,7 +46,7 @@ RUN python3 -m venv /opt/cjio \
  && ln -s /opt/cjio/bin/cjio /usr/local/bin/cjio
 
 RUN python3 -m venv /opt/cjdb \
- && /opt/cjdb/bin/pip install --no-cache-dir 'cjdb==2.3.0' \
+ && /opt/cjdb/bin/pip install --no-cache-dir 'cjdb==2.3.0' 'SQLAlchemy==2.0.59' \
  && ln -s /opt/cjdb/bin/cjdb /usr/local/bin/cjdb
 
 RUN curl -fL \
@@ -65,7 +65,8 @@ RUN npm ci --omit=dev --ignore-scripts
 COPY src ./src
 COPY web ./web
 COPY resources ./resources
-COPY scripts/doctor.mjs ./scripts/doctor.mjs
+COPY scripts/doctor.mjs scripts/check-backends.mjs ./scripts/
+COPY examples/minimal.city.json ./examples/minimal.city.json
 
 ENV CITYJSON_MCP_ALLOWED_ROOTS=/data \
     CITYJSON_MCP_INPUT=/input \

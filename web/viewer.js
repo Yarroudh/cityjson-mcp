@@ -208,7 +208,7 @@ export class CityJsonViewer {
     }
     if (!renderedObjects) throw new Error('No renderable surface or solid geometry was found in this dataset.');
     this.fit();
-    this.onStats?.({ renderedObjects, triangles, vertices: vertices.length });
+    this.onStats?.({ renderedObjects, totalObjects: Object.keys(model.CityObjects).length, triangles, vertices: vertices.length });
   }
 
   fit() {

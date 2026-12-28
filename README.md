@@ -470,7 +470,7 @@ Each tool in this table returns a new filename for the derived CityJSON file.
 
 | Tool | Backend | Purpose |
 |---|---|---|
-| `cityjson_subset` | cjio | Select or exclude objects by IDs, type, bounding box, radius, or random count. |
+| `cityjson_subset` | cjio | Select or exclude by IDs, type, bounding box, radius, random count, or invalid geometry. Choose one selector. |
 | `cityjson_filter_lod` | cjio | Keep one level of detail. |
 | `cityjson_reproject` | cjio | Transform coordinates to a target EPSG CRS. |
 | `cityjson_assign_crs` | cjio | Assign an EPSG CRS without changing coordinates. |
@@ -524,7 +524,9 @@ Expected tools: `cityjson_open`, `cityjson_validate`.
 
 > In `model.city.json`, keep Building and BuildingPart objects inside bbox `[85000, 446000, 86000, 447000]`, keep LoD 2.2, reproject to EPSG:28992, validate the result, and give me the resulting file.
 
-Expected tools: `cityjson_open`, `cityjson_subset`, `cityjson_filter_lod`, `cityjson_reproject`, `cityjson_validate`, `cityjson_download`.
+Use `cityjson_query` to combine type and bounding box filters. Collect IDs from every result page before calling `cityjson_subset`.
+
+Expected tools: `cityjson_open`, `cityjson_query`, `cityjson_subset`, `cityjson_filter_lod`, `cityjson_reproject`, `cityjson_validate`, `cityjson_download`.
 
 ### Clean and download
 
@@ -559,6 +561,7 @@ Expected tools: `cityjson_open`, `cityjson_clean_vertices`, `cityjson_validate`,
 | `CITYJSON_MCP_MAX_DIRECT_UPLOAD_BYTES` | `104857600` | Maximum file size for the CityJSON picker in the chat. |
 | `CITYJSON_MCP_MAX_DOWNLOAD_BYTES` | `26214400` | Maximum inline MCP download size. Datum streams downloads directly. |
 | `CJIO_BIN` | `cjio` | Optional cjio executable override. |
+| `CJIO_PYTHON` | Automatic in Docker | Python in the cjio environment. Enables full precision JSON output and large ID selections. Takes precedence over `CJIO_BIN`. |
 | `CJVAL_BIN` | `cjval` | Optional cjval executable override. |
 | `VAL3DITY_BIN` | `val3dity` | Optional val3dity executable override. |
 | `CITYGML_TOOLS_BIN` | `citygml-tools` | Optional citygml-tools executable override. |
@@ -677,16 +680,18 @@ Run the test suite:
 npm test
 ```
 
-Run syntax checks for project `.mjs` files:
+Check server and browser JavaScript syntax with the following command.
 
 ```bash
 npm run check
 ```
 
-Verify every executable in the Docker image:
+Build the current checkout and check the bundled executables. The offline integration test uses a disposable container to check validation, invalid object selection, coordinate precision, all five export formats and CityGML conversion. It does not connect to a database.
 
 ```bash
+npm run docker:build
 npm run docker:doctor
+npm run docker:check
 ```
 
 ---
@@ -698,6 +703,7 @@ npm run docker:doctor
 - `cityjson_query` computes bounding boxes from geometry stored directly on each object. It does not combine all child geometry into a parent bounding box.
 - Specification, schema, and extension lookup tools require network access, except for `cityjson_spec_outline`.
 - Derived workspace files are not deleted automatically.
+- The bundled cjdb cannot import `MultiPoint` geometry. Exclude affected objects from the import using a subset.
 - Exact export and conversion behavior depends on the installed backend versions.
 - `val3dity` is GPL-3.0 software and runs as a separate executable. Review upstream licenses before redistributing a modified image.
 

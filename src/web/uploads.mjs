@@ -18,7 +18,7 @@ export async function receiveUploads(request, { input, maxUploadBytes, maxUpload
   await fsp.mkdir(input, { recursive: true });
   const busboy = Busboy({
     headers: request.headers,
-    limits: { files: maxUploadFiles, fileSize: maxUploadBytes, fields: 0, parts: maxUploadFiles }
+    limits: { files: maxUploadFiles, fileSize: maxUploadBytes + 1, fields: 0 }
   });
   const pending = [];
   const uploaded = [];
@@ -35,20 +35,23 @@ export async function receiveUploads(request, { input, maxUploadBytes, maxUpload
     const destination = path.join(input, storedFilename);
     let exceeded = false;
     stream.on('limit', () => { exceeded = true; });
-    const job = pipeline(stream, fs.createWriteStream(destination, { flags: 'wx' }))
+    const index = pending.length;
+    const output = fs.createWriteStream(destination, { flags: 'wx' });
+    let created = false;
+    output.once('open', () => { created = true; });
+    const job = pipeline(stream, output)
       .then(async () => {
         if (exceeded || stream.truncated) {
-          await fsp.rm(destination, { force: true });
           throw new Error(`${info.filename} exceeds the ${maxUploadBytes}-byte upload limit`);
         }
         const stat = await fsp.stat(destination);
         const metadata = { originalFilename: info.filename, filename: storedFilename, sizeBytes: stat.size };
-        uploaded.push(metadata);
+        uploaded[index] = metadata;
         return metadata;
       })
       .catch(async error => {
-        await fsp.rm(destination, { force: true });
-        throw error;
+        parserError ||= error;
+        if (created) await fsp.rm(destination, { force: true }).catch(() => {});
       });
     pending.push(job);
   });
@@ -59,6 +62,8 @@ export async function receiveUploads(request, { input, maxUploadBytes, maxUpload
     busboy.on('close', resolve);
     busboy.on('error', reject);
   });
+  request.once('aborted', () => busboy.destroy(new Error('Upload interrupted')));
+  request.once('error', error => busboy.destroy(error));
   request.pipe(busboy);
 
   try {
@@ -68,6 +73,7 @@ export async function receiveUploads(request, { input, maxUploadBytes, maxUpload
     if (uploaded.length === 0) throw new Error('No CityJSON files were attached');
     return uploaded;
   } catch (error) {
+    await Promise.allSettled(pending);
     await Promise.allSettled(uploaded.map(file => fsp.rm(path.join(input, file.filename), { force: true })));
     throw error;
   }

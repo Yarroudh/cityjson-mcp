@@ -1,9 +1,9 @@
 import * as z from 'zod/v4';
+import { registerDownloads } from './downloads.mjs';
 import { jsonResult, errorResult } from '../util/mcp-result.mjs';
-import { queryCityObjects, objectBBox } from '../core/cityjson-native.mjs';
+import { queryCityObjects, objectBBox, attributesSchema, bboxSchema as bbox } from '../core/cityjson-native.mjs';
 
 const datasetId = z.string().min(3).describe('Filename returned by cityjson_open, cityjson_import, or a transformation. Internal dataset handles also work for compatibility.');
-const bbox = z.tuple([z.number(), z.number(), z.number(), z.number()]).describe('2D bbox [minX, minY, maxX, maxY] in the dataset CRS.');
 const dbConnection = z.object({
   host: z.string().min(1),
   user: z.string().min(1),
@@ -34,12 +34,32 @@ async function reportProgress(ctx, progress, total, message) {
   });
 }
 
+// Keep large face reports off the web stdio transport. The complete file
+// stays in the workspace and invalid_geometry reads the full set server-side.
+function validationResult(geometry) {
+  if (process.env.CITYJSON_MCP_WEB_HOST !== '1' || !geometry.reportSummary) return geometry;
+  const { report, stdout, reportSummary, ...rest } = geometry;
+  const { invalidFeatures, invalidObjectIds, ...counts } = reportSummary;
+  const limited = invalidFeatures.length > 100;
+  return {
+    ...rest,
+    reportSummary: {
+      ...counts,
+      invalidFeatures: invalidFeatures.slice(0, 100),
+      invalidObjectIds: invalidObjectIds.slice(0, 100),
+      truncated: limited,
+      ...(limited && { selection: 'Use cityjson_subset with invalid_geometry=true for the complete set.' })
+    }
+  };
+}
+
 function commandSummary(result) {
   if (!result) return undefined;
   return { durationMs: result.durationMs, stderr: result.stderr?.trim() || undefined, stdout: result.stdout?.trim() || undefined };
 }
 
 export function registerTools(server, deps) {
+  const downloads = registerDownloads(server);
   const { dm, cjio, cjval, val3dity, citygml, cjdb, knowledge, pathPolicy } = deps;
 
   server.registerTool('cityjson_backend_status', {
@@ -98,29 +118,7 @@ export function registerTools(server, deps) {
     })
   }, safe(async ({ dataset_id, filename }) => {
     const reference = await dm.downloadReference(dataset_id, filename);
-    const webHost = process.env.CITYJSON_MCP_WEB_HOST === '1';
-    const inlineLimit = Number(process.env.CITYJSON_MCP_MAX_DOWNLOAD_BYTES || 25 * 1024 * 1024);
-    if (!webHost && reference.sizeBytes > inlineLimit) {
-      throw new Error(`Downloaded CityJSON exceeds the ${inlineLimit}-byte inline MCP limit`);
-    }
-    const result = webHost ? reference : await dm.downloadContent(dataset_id, filename);
-    const metadata = { filename: result.filename, mimeType: result.mimeType, sizeBytes: result.sizeBytes };
-    const content = [
-      { type: 'text', text: JSON.stringify(metadata, null, 2) },
-      { type: 'resource_link', uri: `cityjson://download/${encodeURIComponent(result.filename)}`, name: result.filename, mimeType: result.mimeType, size: result.sizeBytes }
-    ];
-    if (typeof result.content === 'string') content.push({
-      type: 'resource',
-      resource: {
-        uri: `cityjson://download/${encodeURIComponent(result.filename)}`,
-        mimeType: result.mimeType,
-        text: result.content
-      }
-    });
-    return {
-      content,
-      structuredContent: { ...metadata, ...(webHost ? { _hostPath: reference.path } : {}) }
-    };
+    return downloads.dataset(reference);
   }));
 
   server.registerTool('cityjson_info', {
@@ -138,7 +136,7 @@ export function registerTools(server, deps) {
   server.registerTool('cityjson_list_objects', {
     title: 'List CityObjects',
     description: 'List CityObjects with IDs, types, selected attributes and LoDs. Supports filtering by CityObject type and pagination.',
-    inputSchema: z.object({ dataset_id: datasetId, types: z.array(z.string()).optional(), limit: z.number().int().min(1).max(5000).default(100), offset: z.number().int().min(0).default(0) })
+    inputSchema: z.strictObject({ dataset_id: datasetId, types: z.array(z.string().min(1)).min(1).optional(), limit: z.number().int().min(1).max(5000).default(100), offset: z.number().int().min(0).default(0) })
   }, safe(async ({ dataset_id, types, limit, offset }) => {
     const json = await dm.load(dataset_id);
     return jsonResult(queryCityObjects(json, { types, limit, offset }));
@@ -151,19 +149,19 @@ export function registerTools(server, deps) {
   }, safe(async ({ dataset_id, object_id }) => {
     const json = await dm.load(dataset_id);
     const object = json.CityObjects[object_id];
-    if (!object) throw new Error(`CityObject not found: ${object_id}`);
+    if (!Object.hasOwn(json.CityObjects, object_id)) throw new Error(`CityObject not found: ${object_id}`);
     return jsonResult({ id: object_id, bbox: objectBBox(json, object), object });
   }));
 
   server.registerTool('cityjson_query', {
     title: 'Query CityObjects',
     description: 'Query CityObjects natively by IDs, types, 2D bbox and attribute predicates. Attribute predicates support eq, neq, gt, gte, lt, lte, contains and in.',
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       dataset_id: datasetId,
-      ids: z.array(z.string()).optional(),
-      types: z.array(z.string()).optional(),
+      ids: z.array(z.string().min(1)).min(1).optional(),
+      types: z.array(z.string().min(1)).min(1).optional(),
       bbox: bbox.optional(),
-      attributes: z.record(z.string(), z.any()).optional(),
+      attributes: attributesSchema.optional(),
       limit: z.number().int().min(1).max(5000).default(100),
       offset: z.number().int().min(0).default(0)
     })
@@ -182,18 +180,18 @@ export function registerTools(server, deps) {
 
   server.registerTool('cityjson_validate_geometry', {
     title: 'Validate 3D geometry',
-    description: 'Validate CityJSON 3D primitives with val3dity according to ISO 19107 concepts and CityJSON-specific geometric checks. Returns a detailed report plus a compact reportSummary containing every invalid object ID and error-code count.',
+    description: 'Validate CityJSON 3D primitives with val3dity according to ISO 19107 concepts and CityJSON-specific geometric checks. Returns a report summary. Use cityjson_subset with invalid_geometry=true for all invalid objects.',
     inputSchema: z.object({ dataset_id: datasetId, verbose: z.boolean().default(false) })
   }, safe(async ({ dataset_id, verbose }, ctx) => {
     await reportProgress(ctx, 0, 1, 'Running geometric validation');
     const result = await val3dity.validate(dataset_id, { verbose, ...commandOptions(ctx) });
     await reportProgress(ctx, 1, 1, 'Geometric validation complete');
-    return jsonResult(result);
+    return jsonResult(validationResult(result));
   }));
 
   server.registerTool('cityjson_validate', {
     title: 'Validate CityJSON completely',
-    description: 'Run cjval and val3dity and return one combined structural + geometric validation result. geometry.reportSummary contains the complete invalidObjectIds list for reliable follow-up subsets.',
+    description: 'Run cjval and val3dity and return one combined structural + geometric validation result. Use cityjson_subset with invalid_geometry=true to select every invalid geometry.',
     inputSchema: z.object({ dataset_id: datasetId })
   }, safe(async ({ dataset_id }, ctx) => {
     await reportProgress(ctx, 0, 2, 'Starting structural and geometric validation');
@@ -209,26 +207,40 @@ export function registerTools(server, deps) {
       tracked(cjval.validate(dataset_id, [], commandOptions(ctx)), 'Structural validation complete'),
       tracked(val3dity.validate(dataset_id, commandOptions(ctx)), 'Geometric validation complete')
     ]);
+    ctx?.mcpReq?.signal?.throwIfAborted();
     const schemaResult = schema.status === 'fulfilled' ? schema.value : { valid: null, error: schema.reason?.message };
     const geometryResult = geometry.status === 'fulfilled' ? geometry.value : { valid: null, error: geometry.reason?.message };
     const complete = typeof schemaResult.valid === 'boolean' && typeof geometryResult.valid === 'boolean';
     const valid = complete ? (schemaResult.valid === true && geometryResult.valid === true) : null;
-    return jsonResult({ datasetId: dataset_id, complete, valid, schema: schemaResult, geometry: geometryResult });
+    return jsonResult({ datasetId: dataset_id, complete, valid, schema: schemaResult, geometry: validationResult(geometryResult) });
   }));
 
   server.registerTool('cityjson_subset', {
     title: 'Create CityJSON subset',
-    description: 'Create a derived CityJSON subset with cjio using IDs, bbox, radius, random count or CityObject types. Returns a new filename.',
-    inputSchema: z.object({
+    description: 'Create a derived CityJSON subset with cjio using exactly one of IDs, bbox, radius, random count, CityObject types or invalid_geometry. Use cityjson_query first to combine criteria. Returns a new filename.',
+    inputSchema: z.strictObject({
       dataset_id: datasetId,
-      ids: z.array(z.string()).optional(),
+      ids: z.array(z.string().min(1)).min(1).optional(),
       bbox: bbox.optional(),
       radius: z.tuple([z.number(), z.number(), z.number().positive()]).optional(),
       random: z.number().int().positive().optional(),
-      types: z.array(z.string()).optional(),
+      types: z.array(z.string().min(1)).min(1).optional(),
+      invalid_geometry: z.boolean().optional().describe('Run val3dity and use all invalid object IDs, even when the displayed report was shortened.'),
       exclude: z.boolean().default(false)
     })
-  }, safe(async ({ dataset_id, ...options }, ctx) => {
+  }, safe(async ({ dataset_id, invalid_geometry, ...options }, ctx) => {
+    if (invalid_geometry) {
+      if (options.ids || options.bbox || options.types || options.random || options.radius) {
+        throw new Error('Use invalid_geometry as the only subset selector');
+      }
+      const result = await val3dity.validate(dataset_id, commandOptions(ctx));
+      const ids = result.reportSummary?.invalidObjectIds;
+      if (result.valid === null || !ids || ids.length !== result.reportSummary.invalidFeatureCount) {
+        throw new Error('Could not obtain a complete set of invalid object IDs');
+      }
+      if (!ids.length) throw new Error('No invalid object IDs were reported');
+      options.ids = ids;
+    }
     const r = await cjio.subset(dataset_id, options, commandOptions(ctx));
     return jsonResult({ ...r.derived, backend: 'cjio', command: commandSummary(r.result) });
   }));
@@ -311,33 +323,36 @@ export function registerTools(server, deps) {
 
   server.registerTool('cityjson_export', {
     title: 'Export CityJSON',
-    description: 'Export an opened CityJSON dataset with cjio to jsonl, obj, stl, glb or b3dm.',
-    inputSchema: z.object({ dataset_id: datasetId, format: z.enum(['jsonl','obj','stl','glb','b3dm']), destination: z.string().min(1), sloppy: z.boolean().default(false) })
-  }, safe(async (args, ctx) => jsonResult(await cjio.export(args.dataset_id, args.format, args.destination, args.sloppy, commandOptions(ctx)))));
+    description: 'Export an opened CityJSON dataset with cjio to jsonl, obj, stl, glb or b3dm. Outputs are attached directly. Omit destination unless a server-side copy is requested.',
+    inputSchema: z.object({ dataset_id: datasetId, format: z.enum(['jsonl','obj','stl','glb','b3dm']), destination: z.string().min(1).optional(), sloppy: z.boolean().default(false) })
+  }, safe(async (args, ctx) => downloads.exported(await cjio.export(args.dataset_id, args.format, args.destination, args.sloppy, commandOptions(ctx)))));
 
   server.registerTool('citygml_to_cityjson', {
     title: 'Convert CityGML to CityJSON',
     description: 'Convert a CityGML 1.0/2.0/3.0 GML/XML file to CityJSON using citygml-tools. A regular CityJSON output is automatically registered and returned by filename.',
     inputSchema: z.object({ source: z.string().min(1), json_lines: z.boolean().default(false) })
-  }, safe(async ({ source, json_lines }, ctx) => jsonResult(await citygml.toCityJSON(source, { jsonLines: json_lines, ...commandOptions(ctx) }))));
+  }, safe(async ({ source, json_lines }, ctx) => downloads.exported(await citygml.toCityJSON(source, { jsonLines: json_lines, ...commandOptions(ctx) }))));
 
   server.registerTool('cityjson_to_citygml', {
     title: 'Convert CityJSON to CityGML',
     description: 'Convert an opened CityJSON dataset to CityGML using citygml-tools. The installed citygml-tools version controls the default target encoding.',
     inputSchema: z.object({ dataset_id: datasetId, crs_name: z.string().optional(), output_directory: z.string().optional() })
-  }, safe(async ({ dataset_id, crs_name, output_directory }, ctx) => jsonResult(await citygml.fromCityJSON(dataset_id, { crsName: crs_name, outputDirectory: output_directory, ...commandOptions(ctx) }))));
+  }, safe(async ({ dataset_id, crs_name, output_directory }, ctx) => downloads.exported(await citygml.fromCityJSON(dataset_id, { crsName: crs_name, outputDirectory: output_directory, ...commandOptions(ctx) }))));
 
   server.registerTool('cityjson_db_import', {
     title: 'Import CityJSON into cjdb',
     description: 'Convert the dataset to CityJSONSeq with cjio and import it into PostgreSQL/PostGIS using cjdb. PostgreSQL password should be supplied through PGPASSWORD, not tool arguments.',
     inputSchema: z.object({ dataset_id: datasetId, connection: dbConnection, attribute_indexes: z.array(z.string()).default([]), partial_attribute_indexes: z.array(z.string()).default([]) })
-  }, safe(async ({ dataset_id, connection, attribute_indexes, partial_attribute_indexes }) => jsonResult(await cjdb.importDataset(dataset_id, connection, { attributeIndexes: attribute_indexes, partialAttributeIndexes: partial_attribute_indexes }))));
+  }, safe(async ({ dataset_id, connection, attribute_indexes, partial_attribute_indexes }, ctx) => jsonResult(await cjdb.importDataset(dataset_id, connection, { attributeIndexes: attribute_indexes, partialAttributeIndexes: partial_attribute_indexes, ...commandOptions(ctx) }))));
 
   server.registerTool('cityjson_db_export', {
     title: 'Export CityJSON from cjdb',
     description: 'Export all objects or a read-only SELECT-defined subset from cjdb to CityJSONSeq and optionally collect it into a named CityJSON file.',
-    inputSchema: z.object({ connection: dbConnection, query: z.string().optional().describe('Optional SELECT query that returns object_id rows. Mutating SQL and semicolons are rejected.'), collect: z.boolean().default(true) })
-  }, safe(async ({ connection, query, collect }) => jsonResult(await cjdb.exportDataset(connection, { query, collect }))));
+    inputSchema: z.strictObject({ connection: dbConnection, query: z.string().optional().describe('Optional SELECT query that returns object_id rows. Mutating SQL and semicolons are rejected.'), collect: z.boolean().default(true) })
+  }, safe(async ({ connection, query, collect }, ctx) => {
+    const result = await cjdb.exportDataset(connection, { query, collect, ...commandOptions(ctx) });
+    return collect ? jsonResult(result) : downloads.exported({ ...result, outputs: [result.cityjsonSeq] });
+  }));
 
   server.registerTool('cityjson_spec_outline', {
     title: 'CityJSON specification outline',
@@ -349,23 +364,23 @@ export function registerTools(server, deps) {
     title: 'Read CityJSON specification',
     description: 'Fetch the canonical CityJSON 2.0.2 living specification and return either the beginning or a context window around a search query.',
     inputSchema: z.object({ query: z.string().optional(), max_chars: z.number().int().min(1000).max(150000).default(60000) })
-  }, safe(async ({ query, max_chars }) => jsonResult(await knowledge.specRead({ query, maxChars: max_chars }))));
+  }, safe(async ({ query, max_chars }, ctx) => jsonResult(await knowledge.specRead({ query, maxChars: max_chars, ...commandOptions(ctx) }))));
 
   server.registerTool('cityjson_schema_read', {
     title: 'Read CityJSON JSON Schema',
     description: 'Fetch one canonical CityJSON 2.0.2 JSON Schema by name.',
     inputSchema: z.object({ name: z.enum(['cityjson.schema.json','cityjson.min.schema.json','cityjsonfeature.schema.json','cityjsonfeature.min.schema.json','cityobjects.schema.json','geomprimitives.schema.json','geomtemplates.schema.json','metadata.schema.json','appearance.schema.json']).default('cityjson.schema.json') })
-  }, safe(async ({ name }) => jsonResult(await knowledge.schemaRead(name))));
+  }, safe(async ({ name }, ctx) => jsonResult(await knowledge.schemaRead(name, commandOptions(ctx)))));
 
   server.registerTool('cityjson_extensions_registry', {
     title: 'Browse CityJSON Extensions registry',
     description: 'Fetch the official CityJSON Extensions registry and optionally return context around a search term.',
     inputSchema: z.object({ query: z.string().optional(), max_chars: z.number().int().min(1000).max(100000).default(50000) })
-  }, safe(async ({ query, max_chars }) => jsonResult(await knowledge.extensionsRegistry({ query, maxChars: max_chars }))));
+  }, safe(async ({ query, max_chars }, ctx) => jsonResult(await knowledge.extensionsRegistry({ query, maxChars: max_chars, ...commandOptions(ctx) }))));
 
   server.registerTool('cityjson_extension_schema', {
     title: 'Read a CityJSON Extension schema',
     description: 'Fetch a registered CityJSON Extension schema from the canonical cityjson.github.io registry URL.',
     inputSchema: z.object({ name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/) })
-  }, safe(async ({ name, version }) => jsonResult(await knowledge.extensionSchema(name, version))));
+  }, safe(async ({ name, version }, ctx) => jsonResult(await knowledge.extensionSchema(name, version, commandOptions(ctx)))));
 }

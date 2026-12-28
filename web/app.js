@@ -129,7 +129,7 @@ let pendingDeleteModel = null;
 let pullController = null;
 let viewer = null;
 let viewerDatasetId = null;
-let viewerRequest = 0;
+let viewerRequest = null;
 
 const MESSAGE_ICONS = {
   copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg>',
@@ -381,6 +381,8 @@ async function showViewer() {
 }
 
 function hideViewer() {
+  viewerRequest?.controller.abort();
+  viewerRequest = null;
   elements.app.classList.remove('viewer-visible');
   elements.viewerPanel.setAttribute('aria-hidden', 'true');
   elements.viewerOpen.setAttribute('aria-expanded', 'false');
@@ -435,13 +437,19 @@ function showViewerSelection(selection) {
 
 async function loadViewerDataset(conversation, force = false) {
   const datasetId = conversation?.summary?.datasetId;
-  if (!datasetId || (!force && viewerDatasetId === datasetId)) return;
-  const requestId = ++viewerRequest;
+  if (!datasetId || (!force && (viewerRequest?.datasetId === datasetId || viewerDatasetId === datasetId))) return;
+  viewerRequest?.controller.abort();
+  const request = { datasetId, controller: new AbortController() };
+  viewerRequest = request;
+  viewerDatasetId = null;
+  viewer?.clear();
+  elements.viewerStats.textContent = '';
   elements.viewerLoading.hidden = false;
   elements.viewerEmpty.hidden = true;
   try {
     const [view, viewerModule] = await Promise.all([
       requestJson('/api/datasets/view', {
+        signal: request.controller.signal,
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -451,9 +459,9 @@ async function loadViewerDataset(conversation, force = false) {
           originalFilename: conversation.originalFilename
         })
       }),
-      import('/viewer.js?v=9')
+      import('/viewer.js?v=10')
     ]);
-    if (requestId !== viewerRequest) return;
+    if (request !== viewerRequest) return;
     const model = view.cityjson || view;
     const resolvedDatasetId = view.datasetId || datasetId;
     if (resolvedDatasetId !== datasetId) {
@@ -462,7 +470,7 @@ async function loadViewerDataset(conversation, force = false) {
     }
     viewer ||= new viewerModule.CityJsonViewer(elements.viewerStage, {
       onStats: stats => {
-        elements.viewerStats.textContent = `${formatCount(stats.renderedObjects)} objects · ${formatCount(stats.triangles)} triangles · ${formatCount(stats.vertices)} vertices`;
+        elements.viewerStats.textContent = `${formatCount(stats.renderedObjects)} of ${formatCount(stats.totalObjects)} displayed · ${formatCount(stats.triangles)} triangles · ${formatCount(stats.vertices)} vertices`;
       },
       onSelect: showViewerSelection
     });
@@ -470,11 +478,17 @@ async function loadViewerDataset(conversation, force = false) {
     viewer.load(model);
     viewerDatasetId = resolvedDatasetId;
   } catch (error) {
-    if (requestId !== viewerRequest) return;
+    if (request !== viewerRequest) return;
+    viewer?.clear();
+    viewerDatasetId = null;
+    elements.viewerStats.textContent = '';
     elements.viewerEmpty.textContent = `The current model could not be displayed: ${error.message}`;
     elements.viewerEmpty.hidden = false;
   } finally {
-    if (requestId === viewerRequest) elements.viewerLoading.hidden = true;
+    if (request === viewerRequest) {
+      elements.viewerLoading.hidden = true;
+      viewerRequest = null;
+    }
   }
 }
 
@@ -488,7 +502,7 @@ function createActionButton(label, title, handler) {
   return button;
 }
 
-async function downloadDataset(conversation, event) {
+async function downloadDataset(conversation, event, original = false) {
   event.stopPropagation();
   hideError();
   try {
@@ -496,13 +510,16 @@ async function downloadDataset(conversation, event) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        datasetId: conversation.summary.datasetId,
-        datasetIsDerived: conversation.datasetIsDerived === true,
+        datasetId: original ? conversation.originalDatasetId : conversation.summary.datasetId,
+        datasetIsDerived: !original && conversation.datasetIsDerived === true,
         storedFilename: conversation.storedFilename,
         originalFilename: conversation.originalFilename
       })
     });
-    if (result.datasetId && result.datasetId !== conversation.summary.datasetId) {
+    if (original && result.datasetId) {
+      conversation.originalDatasetId = result.datasetId;
+      saveState();
+    } else if (result.datasetId && result.datasetId !== conversation.summary.datasetId) {
       conversation.summary.datasetId = result.datasetId;
       saveState();
     }
@@ -528,7 +545,7 @@ async function deleteConversation(conversation, event) {
   await requestJson('/api/session/reset', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: conversation.sessionId })
+    body: JSON.stringify({ sessionId: conversation.sessionId, clientId })
   }).catch(() => {});
 }
 
@@ -547,7 +564,7 @@ function renderConversationList() {
       render();
     });
     card.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
+      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
         activeId = conversation.id;
         saveState();
@@ -565,15 +582,18 @@ function renderConversationList() {
     const facts = document.createElement('span');
     facts.className = 'conversation-facts';
     const objectCount = document.createElement('span');
-    objectCount.textContent = `${formatCount(conversation.summary.cityObjectCount)} objects`;
+    objectCount.textContent = `${formatCount(conversation.summary.cityObjectCount)} ${conversation.summary.cityObjectCount === 1 ? 'object' : 'objects'}`;
     const importedAt = document.createElement('span');
     importedAt.className = 'conversation-date';
     importedAt.textContent = conversation.importedAt;
     facts.append(objectCount, importedAt);
     const actions = document.createElement('span');
     actions.className = 'conversation-actions';
+    if (conversation.originalDatasetId && conversation.originalDatasetId !== conversation.summary.datasetId) {
+      actions.append(createActionButton('⇩', 'Download imported CityJSON', event => downloadDataset(conversation, event, true)));
+    }
     actions.append(
-      createActionButton('↓', 'Download imported CityJSON', event => downloadDataset(conversation, event)),
+      createActionButton('↓', conversation.datasetIsDerived ? 'Download current CityJSON' : 'Download imported CityJSON', event => downloadDataset(conversation, event)),
       createActionButton('×', 'Discard conversation', event => deleteConversation(conversation, event))
     );
     meta.append(facts, actions);
@@ -645,13 +665,26 @@ async function copyMessage(message, button) {
   }
 }
 
+function applyCompletedTurn(conversation, result) {
+  conversation.batchPending = false;
+  if (result.summary) conversation.summary = { ...result.summary };
+  if (result.datasetId) conversation.summary.datasetId = result.datasetId;
+  conversation.datasetIsDerived = result.datasetIsDerived === true;
+  conversation.name = niceName(conversation.datasetIsDerived ? conversation.summary.filename : conversation.originalFilename);
+  conversation.messages.push({
+    role: 'assistant', turnId: result.turnId, content: result.message,
+    trace: result.trace, downloads: result.downloads
+  });
+}
+
 async function retryMessage(conversation, message, messageIndex) {
   if (sendingId || importing || runtimeConfig?.modelConfigured === false) return;
   const laterMessages = conversation.messages.slice(messageIndex + 1);
-  const hadResponse = laterMessages[0]?.role === 'assistant';
-  const retryTurn = conversation.messages
-    .slice(0, messageIndex)
-    .filter(item => item.role === 'user').length;
+  // A cancelled or failed attempt has no checkpoint. If later turns succeeded,
+  // rewind to the state before the next successful turn.
+  const nextCompleted = laterMessages.find(item => item.role === 'assistant' && !item.cancelled);
+  const retryTurn = conversation.messages.slice(0, messageIndex)
+    .filter(item => item.role === 'assistant' && !item.synthetic && !item.cancelled).length;
   const previousSuggestionState = conversation.suggestionState;
   const previousSuggestionPage = conversation.suggestionPage;
   conversation.messages = conversation.messages.slice(0, messageIndex + 1);
@@ -673,15 +706,15 @@ async function retryMessage(conversation, message, messageIndex) {
         datasetIsDerived: conversation.datasetIsDerived === true,
         storedFilename: conversation.storedFilename,
         originalFilename: conversation.originalFilename,
-        retryTurn: hadResponse ? retryTurn : undefined
+        retryId: nextCompleted?.turnId,
+        retryTurn: nextCompleted && !nextCompleted.turnId ? retryTurn : undefined
     });
     if (result.type === 'complete') {
-      if (message.file) conversation.batchPending = false;
-      if (result.datasetId) conversation.summary.datasetId = result.datasetId;
-      if (typeof result.datasetIsDerived === 'boolean') conversation.datasetIsDerived = result.datasetIsDerived;
-      conversation.messages.push({ role: 'assistant', content: result.message, trace: result.trace, downloads: result.downloads });
+      applyCompletedTurn(conversation, result);
     } else {
-      conversation.messages.push({ role: 'assistant', content: liveTurn?.text || '', trace: liveTrace(), cancelled: true });
+      conversation.messages.push(...laterMessages);
+      conversation.suggestionState = previousSuggestionState;
+      conversation.suggestionPage = previousSuggestionPage;
     }
   } catch (error) {
     conversation.messages.push(...laterMessages);
@@ -1258,6 +1291,7 @@ async function importOneFile(file) {
     storedFilename: imported.filename,
     sizeBytes: imported.sizeBytes,
     importedAt: timestamp(),
+    originalDatasetId: imported.summary.datasetId,
     summary: imported.summary,
     datasetIsDerived: false,
     messages: [{ role: 'assistant', content: welcomeMessage(imported), synthetic: true }]
@@ -1270,6 +1304,11 @@ async function importOneFile(file) {
 async function importFiles(files) {
   const candidates = [...files];
   if (!candidates.length || importing) return;
+  if (candidates.length > runtimeConfig?.maxUploadFiles) {
+    showError(`Select at most ${runtimeConfig.maxUploadFiles} files at once.`);
+    elements.fileInput.value = '';
+    return;
+  }
   importing = true;
   hideError();
   elements.importOverlay.hidden = false;
@@ -1322,10 +1361,7 @@ async function sendMessage() {
         originalFilename: active.originalFilename
     });
     if (result.type === 'complete') {
-      active.batchPending = false;
-      if (result.datasetId) active.summary.datasetId = result.datasetId;
-      if (typeof result.datasetIsDerived === 'boolean') active.datasetIsDerived = result.datasetIsDerived;
-      active.messages.push({ role: 'assistant', content: result.message, trace: result.trace, downloads: result.downloads });
+      applyCompletedTurn(active, result);
     } else {
       active.messages.push({ role: 'assistant', content: liveTurn?.text || '', trace: liveTrace(), cancelled: true });
     }

@@ -1,6 +1,16 @@
+// Strip internal fields only on the server-owned result envelopes.
+// Attributes, schemas and reports may legitimately use the same names.
+function publicFields(value) {
+  const { datasetId, parentDatasetIds, path, sourcePath, sourceFilename, ...fields } = value;
+  return fields;
+}
+
 export function jsonResult(value, extra = {}) {
-  const publicValue = JSON.parse(JSON.stringify(value, (key, item) =>
-    ['datasetId', 'parentDatasetIds', 'path', 'sourcePath', 'sourceFilename'].includes(key) ? undefined : item));
+  const publicValue = publicFields(value);
+  for (const key of ['derived', 'geometry', 'schema']) {
+    const nested = publicValue[key];
+    if (nested && (key === 'derived' || nested.validator)) publicValue[key] = publicFields(nested);
+  }
   return {
     content: [{ type: 'text', text: JSON.stringify(publicValue, null, 2) }],
     structuredContent: publicValue,

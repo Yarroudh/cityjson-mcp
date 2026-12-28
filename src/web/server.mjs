@@ -14,6 +14,15 @@ import { userFacingText, userFacingEventStream } from './user-facing.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const publicRoot = path.join(projectRoot, 'web');
+const importTools = new Set(['cityjson_import', 'cityjson_import_text', 'cityjson_open']);
+const exportTools = new Set(['cityjson_export', 'cityjson_to_citygml', 'citygml_to_cityjson']);
+const transformTools = new Set([
+  'cityjson_subset', 'cityjson_filter_lod', 'cityjson_reproject', 'cityjson_assign_crs',
+  'cityjson_translate', 'cityjson_clean_vertices', 'cityjson_triangulate', 'cityjson_merge',
+  'cityjson_attribute_rename', 'cityjson_attribute_remove', 'cityjson_remove_textures',
+  'cityjson_remove_materials', 'cityjson_upgrade', 'cityjson_db_export'
+]);
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -158,12 +167,12 @@ async function discoverOpenRouterModels(fetchImpl, rawBaseUrl, apiKey) {
   }, ...models];
 }
 
-export async function ensureRequestedDownloads(message, latestDatasetId, resources, gateway, sourceDatasetId = latestDatasetId, options = {}) {
-  const requested = /\b(download|save (?:it|this|the (?:result|file|dataset)) locally|give me (?:the |a )?file)\b/i.test(message);
-  if (!requested || resources.length > 0 || !latestDatasetId) return resources;
-  const derivedDatasetRequested = /\b(subset|filter|reproject|transform|triangulat|clean(?:up)?|merge|convert)\b/i.test(message);
-  if (derivedDatasetRequested && latestDatasetId === sourceDatasetId) {
-    throw new Error('The requested dataset transformation was not completed, so the original file was not offered as the result');
+// A fallback can only attach a confirmed new CityJSON result. Existing
+// datasets require an explicit download call. Exporters supply their own files.
+export async function ensureRequestedDownloads(message, latestDatasetId, resources, gateway, sourceDatasetId, options = {}) {
+  if (resources.length || !latestDatasetId || !/\b(download|save locally)\b/i.test(message)) return resources;
+  if (latestDatasetId === sourceDatasetId) {
+    throw new Error('The requested dataset transformation was not completed');
   }
   options.onEvent?.({ type: 'tool_start', id: 'download-fallback', name: 'cityjson_download' });
   const startedAt = Date.now();
@@ -175,7 +184,8 @@ export async function ensureRequestedDownloads(message, latestDatasetId, resourc
     durationMs: Date.now() - startedAt,
     isError: fallback.isError === true
   });
-  if (!fallback.isError) resources.push(...(fallback.downloads || []));
+  if (fallback.isError || !fallback.downloads?.length) throw new Error('Could not prepare the derived dataset for download');
+  resources.push(...fallback.downloads);
   return resources;
 }
 
@@ -636,24 +646,32 @@ export async function createChatApplication(config = getWebConfig(), dependencie
         const message = typeof body.message === 'string' ? body.message.trim() : '';
         if (!message && !batch?.files.length) throw new Error('Enter a message or attach a CityJSON file');
         const storedSession = sessions.get(id);
+        if (storedSession && storedSession.clientId !== browserId) throw new Error('Conversation belongs to a different browser');
         const current = storedSession?.modelFingerprint === modelFingerprint
           ? storedSession
           : { history: [], turns: [] };
-        const retryTurn = Number.isSafeInteger(body.retryTurn) && body.retryTurn >= 0 ? body.retryTurn : null;
+        const retryTurn = body.retryId
+          ? current.turns.findIndex(turn => turn.id === body.retryId)
+          : Number.isSafeInteger(body.retryTurn) && body.retryTurn >= 0 ? body.retryTurn : null;
         let history = current.history || [];
         let turns = current.turns || [];
         let previousDatasetId = current.latestDatasetId;
+        let summary = current.summary;
         let latestDatasetIsDerived = current.latestDatasetIsDerived ?? body.datasetIsDerived === true;
         if (retryTurn !== null) {
           const checkpoint = turns[retryTurn];
           if (!checkpoint) throw new Error('This question can no longer be retried because its server-side conversation state has expired');
           history = checkpoint.historyBefore;
           previousDatasetId = checkpoint.latestDatasetIdBefore;
+          summary = checkpoint.summary;
           latestDatasetIsDerived = checkpoint.latestDatasetIsDerivedBefore === true;
           turns = turns.slice(0, retryTurn);
         }
         let latestDatasetId = batch?.files.at(-1)?.summary?.datasetId || previousDatasetId || requestedDatasetId;
-        if (batch?.files.length) latestDatasetIsDerived = false;
+        if (batch?.files.length) {
+          latestDatasetIsDerived = false;
+          summary = batch.files.at(-1).summary;
+        }
         if (!batch && !previousDatasetId && latestDatasetId) {
           const inspection = await gateway.call('cityjson_info', { dataset_id: latestDatasetId }, { signal: turnController.signal });
           if (inspection.isError) {
@@ -663,35 +681,57 @@ export async function createChatApplication(config = getWebConfig(), dependencie
             if (recovered.isError || typeof recovered.structuredContent?.datasetId !== 'string') {
               throw new Error(`The active conversation file could not be restored: ${recovered.modelContent || 'import failed'}`);
             }
-            latestDatasetId = recovered.structuredContent.datasetId;
+            summary = recovered.structuredContent;
+            latestDatasetId = summary.datasetId;
             latestDatasetIsDerived = false;
           } else if (typeof inspection.structuredContent?.filename === 'string') {
-            latestDatasetId = inspection.structuredContent.filename;
+            summary = inspection.structuredContent;
+            latestDatasetId = summary.filename;
           }
         }
         const userMessage = `${message || 'Inspect the attached CityJSON file and summarize it.'}${attachmentContext(batch?.files)}${activeDatasetContext(latestDatasetId, originalFilename)}`;
         const filenames = new Map((batch?.files || []).map(file => [file.summary?.datasetId, file.originalFilename]));
-        let currentFilename = originalFilename || batch?.files.at(-1)?.originalFilename || storedFilename || 'the file';
+        let currentFilename = (latestDatasetIsDerived && latestDatasetId) || originalFilename || batch?.files.at(-1)?.originalFilename || storedFilename || 'the file';
         if (latestDatasetId && !filenames.has(latestDatasetId)) filenames.set(latestDatasetId, currentFilename);
         const displayText = value => userFacingText(value, filenames, currentFilename);
         const userStream = streamEvent ? userFacingEventStream(streamEvent, displayText) : null;
         const onEvent = userStream ? event => userStream.send(event) : undefined;
-        const checkpoint = { historyBefore: history, latestDatasetIdBefore: latestDatasetId, latestDatasetIsDerivedBefore: latestDatasetIsDerived };
+        const checkpoint = { id: crypto.randomUUID(), summary, historyBefore: history, latestDatasetIdBefore: latestDatasetId, latestDatasetIsDerivedBefore: latestDatasetIsDerived };
         const sourceDatasetId = latestDatasetId;
         const resources = [];
+        const exportedFiles = [];
+        let derivedReady = false;
+        let outputFailed = false;
         const callTool = async (name, args, options = {}) => {
-          const toolResult = await gateway.call(name, args, options);
-          if (!toolResult.isError && typeof toolResult.structuredContent?.datasetId === 'string') {
-            const changedDataset = toolResult.structuredContent.datasetId !== latestDatasetId;
-            latestDatasetId = toolResult.structuredContent.datasetId;
-            if (changedDataset) latestDatasetIsDerived = !['cityjson_import', 'cityjson_import_text', 'cityjson_open'].includes(name);
+          const exporting = exportTools.has(name) || (name === 'cityjson_db_export' && args.collect === false);
+          const transforming = transformTools.has(name) && !exporting;
+          const importing = importTools.has(name);
+          if (name === 'cityjson_download' && (outputFailed || (derivedReady && args.dataset_id !== latestDatasetId))) {
+            return { isError: true, modelContent: 'Only a successfully created result can be downloaded for this operation.' };
           }
-          const produced = toolResult.structuredContent?.derived || toolResult.structuredContent;
-          if (!toolResult.isError && typeof produced?.datasetId === 'string') {
-            currentFilename = produced.filename || currentFilename;
-            filenames.set(produced.datasetId, currentFilename);
+          if (exporting || transforming) {
+            outputFailed = true;
+            resources.length = 0;
           }
-          resources.push(...(toolResult.downloads || []));
+          const toolResult = await gateway.call(name, args, { ...options, signal: turnController.signal });
+          if (toolResult.isError) return toolResult;
+          const data = toolResult.structuredContent;
+          const produced = data?.derived || data;
+          if ((importing || transforming || name === 'citygml_to_cityjson') && data?.datasetId) {
+            latestDatasetId = data.datasetId;
+            latestDatasetIsDerived = !importing;
+            const { command, ...fields } = produced;
+            summary = { ...fields, datasetId: latestDatasetId };
+            currentFilename = produced.filename || latestDatasetId;
+            filenames.set(latestDatasetId, currentFilename);
+            derivedReady = !importing;
+          }
+          if (exporting) {
+            if (!toolResult.downloads?.length) throw new Error('The export produced no downloadable files');
+            exportedFiles.push(...toolResult.downloads);
+          }
+          if (transforming || exporting) outputFailed = false;
+          if (name === 'cityjson_download') resources.push(...(toolResult.downloads || []));
           return toolResult;
         };
         const result = await selected.client.runTurn(
@@ -704,11 +744,14 @@ export async function createChatApplication(config = getWebConfig(), dependencie
             onEvent
           }
         );
-        await ensureRequestedDownloads(message, latestDatasetId, resources, gateway, sourceDatasetId, {
-          signal: turnController.signal,
-          onEvent,
-          onProgress: progress => streamEvent?.({ type: 'tool_progress', id: 'download-fallback', name: 'cityjson_download', ...progress })
-        });
+        turnController.signal.throwIfAborted();
+        if (!exportedFiles.length && !outputFailed && derivedReady) {
+          await ensureRequestedDownloads(message, latestDatasetId, resources, gateway, sourceDatasetId, {
+            signal: turnController.signal, onEvent,
+            onProgress: progress => streamEvent?.({ type: 'tool_progress', id: 'download-fallback', name: 'cityjson_download', ...progress })
+          });
+        }
+        turnController.signal.throwIfAborted();
         sessions.set(id, {
           history: result.history,
           updatedAt: Date.now(),
@@ -716,14 +759,17 @@ export async function createChatApplication(config = getWebConfig(), dependencie
           modelFingerprint,
           latestDatasetId,
           latestDatasetIsDerived,
+          summary,
           turns: [...turns, checkpoint]
         });
         pruneState();
         const payload = {
+          turnId: checkpoint.id,
+          summary,
           message: displayText(result.text),
           trace: result.trace,
           attachments: batch?.files || [],
-          downloads: registerDownloads(resources),
+          downloads: registerDownloads(exportedFiles.length ? exportedFiles : resources),
           datasetId: latestDatasetId,
           datasetIsDerived: latestDatasetIsDerived
         };
@@ -745,11 +791,19 @@ export async function createChatApplication(config = getWebConfig(), dependencie
         const result = prepared.result;
         const resource = result.downloads?.[0];
         if (!resource) throw new Error('The dataset did not produce a viewable CityJSON file');
-        const content = resource.path ? await fs.readFile(resource.path, 'utf8') : resource.content;
-        let cityjson;
-        try { cityjson = JSON.parse(content); }
-        catch (error) { throw new Error(`The current dataset is not valid JSON: ${error.message}`); }
-        sendJson(response, 200, { datasetId: prepared.datasetId, cityjson });
+        // The managed snapshot was parsed at registration. Stream it inside
+        // the existing response envelope without two extra full-model copies.
+        if (resource.path) {
+          const stream = createReadStream(resource.path);
+          stream.on('error', error => response.destroy(error));
+          response.once('close', () => stream.destroy());
+          response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          response.write('{"datasetId":' + JSON.stringify(prepared.datasetId) + ',"cityjson":');
+          stream.pipe(response, { end: false });
+          stream.once('end', () => response.end('}'));
+        } else {
+          sendJson(response, 200, { datasetId: prepared.datasetId, cityjson: JSON.parse(resource.content) });
+        }
         return;
       }
 
@@ -770,7 +824,7 @@ export async function createChatApplication(config = getWebConfig(), dependencie
         const id = url.pathname.slice('/api/downloads/'.length);
         if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('Invalid download link');
         const download = downloadStore.get(id);
-        if (!download) {
+        if (!download || Date.now() - download.createdAt > downloadTtlMs) {
           sendJson(response, 404, { error: 'This download is unavailable or has expired' });
           return;
         }
@@ -783,6 +837,7 @@ export async function createChatApplication(config = getWebConfig(), dependencie
         if (download.path) {
           const stream = createReadStream(download.path);
           stream.on('error', error => response.destroy(error));
+          response.once('close', () => stream.destroy());
           stream.pipe(response);
         } else {
           response.end(download.content);
@@ -793,6 +848,9 @@ export async function createChatApplication(config = getWebConfig(), dependencie
       if (request.method === 'POST' && url.pathname === '/api/session/reset') {
         const body = await readJson(request);
         const id = sessionKey(body.sessionId);
+        const browserId = clientKey(body.clientId);
+        const owner = activeTurns.get(id)?.clientId || sessions.get(id)?.clientId;
+        if (owner && owner !== browserId) throw new Error('Conversation belongs to a different browser');
         activeTurns.get(id)?.controller.abort(new DOMException('The conversation was reset', 'AbortError'));
         sessions.delete(id);
         sendJson(response, 200, { reset: true });

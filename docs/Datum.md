@@ -89,7 +89,7 @@ This dialog is a quick reference for the schema exposed to the model. The dedica
 
 ![Datum CityJSON viewer](assets/datum-viewer.png)
 
-Choose View model to open the current dataset beside the conversation. Datum requests the latest dataset handle, obtains a downloadable CityJSON representation from the MCP server, parses it in the browser, and renders it with Three.js.
+Choose View model to open the current dataset beside the conversation. Datum streams the current CityJSON file to the browser, which parses the full model and renders it with Three.js. The viewer reports how many objects have visible geometry out of the total in the file. Switching datasets cancels a pending viewer request.
 
 The viewer supports:
 
@@ -141,9 +141,9 @@ API keys are never returned in the public model configuration sent to the browse
 
 ## Downloads and derived datasets
 
-The download control on a conversation card downloads the current dataset handle. If the conversation created a subset, reprojection, cleaned file, or another transformation, the downloaded file is that derived state.
+The conversation card shows the current dataset and object count. Once a transformation creates a derived dataset, separate download controls let you retrieve the original upload or the current result. A suggested download filename leaves the active dataset unchanged.
 
-When a user explicitly requests a download in chat, Datum also asks the MCP server to prepare a download resource. Download links remain in temporary server memory for thirty minutes.
+Exports and conversions attach the generated files directly to the chat. An OBJ export may also include a separate MTL file. Links expire after thirty minutes and are cleared on restart.
 
 Datum never substitutes the original file when a requested transformation did not complete. This prevents a failed subset or conversion request from silently returning the wrong dataset.
 

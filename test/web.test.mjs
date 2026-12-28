@@ -262,7 +262,7 @@ test('HTML versions application assets to prevent cached UI mismatches', async (
     fs.readFile(path.join(projectRoot, 'web', 'app.js'), 'utf8')
   ]);
   assert.match(html, /styles\.css\?v=22/);
-  assert.match(html, /app\.js\?v=38/);
+  assert.match(html, /app\.js\?v=39/);
   assert.match(html, /value="openrouter"/);
   assert.doesNotMatch(html, /value="opencode"/);
   assert.doesNotMatch(html, /value="zai"/);
@@ -1064,4 +1064,90 @@ test('web MCP gateway discovers tools and imports from the inbox over stdio', as
   assert.equal(downloaded.downloads.length, 1);
   assert.equal(downloaded.modelContent.includes('_hostPath'), false);
   assert.deepEqual(JSON.parse(await fs.readFile(downloaded.downloads[0].path, 'utf8')), JSON.parse(await fs.readFile(samplePath, 'utf8')));
+});
+
+test('chat preserves active versions, outputs and checkpoints across downloads and retries', async t => {
+  const input = await fs.mkdtemp(path.join(os.tmpdir(), 'datum-turn-'));
+  const original = { datasetId: 'original.json', filename: 'original.json', cityObjectCount: 2 };
+  const subset = { datasetId: 'subset.json', filename: 'subset.json', operation: 'cjio:subset', cityObjectCount: 1 };
+  const bytes = Buffer.from([0x67, 0x6c, 0x54, 0x46, 0, 0xff]);
+  const exported = path.join(input, 'building.glb');
+  await fs.writeFile(exported, bytes);
+  const gateway = {
+    tools: [], async connect() {}, async close() {}, modelTools() { return []; },
+    async call(name, args) {
+      switch (name) {
+        case 'cityjson_backend_status': return { structuredContent: { backends: {} } };
+        case 'cityjson_info': return { structuredContent: original };
+        case 'cityjson_subset': return { structuredContent: subset };
+        case 'cityjson_export': return args.format === 'obj'
+          ? { isError: true, modelContent: 'Export failed' }
+          : { downloads: [{ filename: 'building.glb', mimeType: 'model/gltf-binary', sizeBytes: bytes.length, path: exported }] };
+        case 'cityjson_download': return {
+          structuredContent: { filename: 'renamed.json', datasetId: 'renamed.json' },
+          downloads: [{ path: samplePath, sizeBytes: 943, filename: 'renamed.json', mimeType: 'application/json' }]
+        };
+        default: assert.fail(name);
+      }
+    }
+  };
+  const model = {
+    async runTurn(history, message, tools, call) {
+      const command = message.split('\n')[0];
+      if (command === 'subset') await call('cityjson_subset', { dataset_id: original.filename });
+      if (command === 'alias') {
+        await call('cityjson_download', { dataset_id: subset.filename });
+        await call('cityjson_info', { dataset_id: original.filename });
+      }
+      if (command.startsWith('export')) {
+        await call('cityjson_export', { dataset_id: subset.filename, format: command.split(' ')[1] });
+        await call('cityjson_download', { dataset_id: subset.filename });
+      }
+      return { text: 'Done', history: [...history, message], trace: [] };
+    }
+  };
+  const app = await createChatApplication(getWebConfig({ MODEL_NAME: 'scripted', CITYJSON_MCP_INPUT: input }), { model, gateway });
+  t.after(async () => { await app.close(); await fs.rm(input, { recursive: true, force: true }); });
+  const body = { sessionId: 'session-version', clientId: 'client-version', datasetId: original.filename };
+  async function ask(message, fields = {}) {
+    const response = await applicationRequest(app.server, 'POST', '/api/chat', { ...body, message, ...fields });
+    assert.equal(response.status, 200, response.body.toString());
+    return JSON.parse(response.body);
+  }
+  const first = await ask('subset');
+  assert.equal(first.summary.cityObjectCount, 1);
+  assert.ok(first.turnId);
+  const renamed = await ask('alias');
+  assert.equal(renamed.datasetId, subset.filename);
+  assert.equal(renamed.datasetIsDerived, true);
+  assert.equal(renamed.downloads[0].filename, 'renamed.json');
+  const success = await ask('export glb for download');
+  assert.equal(success.downloads.length, 1);
+  assert.equal(success.downloads[0].filename, 'building.glb');
+  const response = await applicationRequest(app.server, 'GET', success.downloads[0].url);
+  assert.equal(response.headers['content-type'], 'model/gltf-binary');
+  assert.deepEqual(response.body, bytes);
+  assert.deepEqual((await ask('export obj for download')).downloads, []);
+  const retried = await ask('inspect', { retryId: first.turnId, datasetId: subset.filename });
+  assert.equal(retried.summary.cityObjectCount, 2);
+  assert.equal(retried.datasetId, original.filename);
+  assert.equal(retried.datasetIsDerived, false);
+  assert.equal((await applicationRequest(app.server, 'POST', '/api/chat', {
+    ...body, message: 'stale', retryId: renamed.turnId
+  })).status, 400);
+});
+
+test('multipart accepts exactly the configured limit and cleans rejected batches', async t => {
+  const input = await fs.mkdtemp(path.join(os.tmpdir(), 'datum-limit-'));
+  t.after(() => fs.rm(input, { recursive: true, force: true }));
+  function upload(contents) {
+    const parts = contents.map(text => '--demo\r\nContent-Disposition: form-data; name="files"; filename="model.json"\r\n\r\n' + text + '\r\n');
+    const req = Readable.from([Buffer.from(parts.join('') + '--demo--\r\n')]);
+    req.headers = { 'content-type': 'multipart/form-data; boundary=demo' };
+    return receiveUploads(req, { input, maxUploadBytes: 3, maxUploadFiles: 2 });
+  }
+  await assert.rejects(upload(['123', '1234']), /exceeds/);
+  await assert.rejects(upload(['1', '2', '3']), /At most/);
+  assert.deepEqual(await fs.readdir(input), []);
+  assert.deepEqual((await upload(['123', '1'])).map(file => file.sizeBytes), [3, 1]);
 });

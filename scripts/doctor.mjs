@@ -1,18 +1,22 @@
-import { executableStatus } from '../src/core/command-runner.mjs';
+import { CjioAdapter } from '../src/adapters/cjio.mjs';
+import { CjvalAdapter } from '../src/adapters/cjval.mjs';
+import { Val3dityAdapter } from '../src/adapters/val3dity.mjs';
+import { CitygmlToolsAdapter } from '../src/adapters/citygml-tools.mjs';
+import { CjdbAdapter } from '../src/adapters/cjdb.mjs';
 
-const commands = [
-  ['cjio', process.env.CJIO_BIN || 'cjio', ['--version']],
-  ['cjval', process.env.CJVAL_BIN || 'cjval', ['--help']],
-  ['val3dity', process.env.VAL3DITY_BIN || 'val3dity', ['--version']],
-  ['citygml-tools', process.env.CITYGML_TOOLS_BIN || 'citygml-tools', ['--version']],
-  ['cjdb', process.env.CJDB_BIN || 'cjdb', ['--help']]
-];
+const adapters = {
+  cjio: new CjioAdapter(),
+  cjval: new CjvalAdapter(),
+  val3dity: new Val3dityAdapter(),
+  'citygml-tools': new CitygmlToolsAdapter(),
+  cjdb: new CjdbAdapter()
+};
 
 let missing = 0;
-for (const [name, command, args] of commands) {
-  const status = await executableStatus(command, args);
+for (const [name, adapter] of Object.entries(adapters)) {
+  const status = await adapter.status();
   if (!status.available) missing++;
-  console.log(`${status.available ? 'OK ' : '---'} ${name.padEnd(14)} ${status.version || status.error || command}`);
+  console.log(`${status.available ? 'OK ' : '---'} ${name.padEnd(14)} ${status.version || status.error || status.command}`);
 }
-console.log('\nThe MCP server can still run with missing optional backends; only the dependent tools will fail.');
-process.exitCode = missing ? 0 : 0;
+if (missing) console.log('\nOnly tools that require a missing backend will be unavailable.');
+process.exitCode = missing ? 1 : 0;

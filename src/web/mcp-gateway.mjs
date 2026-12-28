@@ -20,6 +20,16 @@ export function modelSafeResult(result, maxChars) {
       ? Object.fromEntries(Object.entries(result.structuredContent).filter(([key]) => !key.startsWith('_')))
       : result.structuredContent;
     value = JSON.stringify(compactStructuredContent(structured));
+    if (value.length > maxChars && (structured.geometry?.reportSummary || structured.reportSummary)) {
+      const geometry = structured.geometry || structured;
+      const { invalidFeatureCount, allErrorCodes } = geometry.reportSummary;
+      value = JSON.stringify({
+        valid: structured.valid, complete: structured.complete, schemaValid: structured.schema?.valid,
+        geometryValid: geometry.valid, invalidFeatureCount,
+        selection: 'Use cityjson_subset with invalid_geometry=true for all invalid objects.',
+        truncated: true, allErrorCodes
+      });
+    }
   } else {
     value = (result.content || []).map(item => {
       if (item.type === 'text') return item.text;
@@ -54,14 +64,7 @@ function compactStructuredContent(value) {
 }
 
 function downloadableResources(result) {
-  if (typeof result.structuredContent?._hostPath === 'string') {
-    return [{
-      filename: result.structuredContent.filename || 'cityjson-download.json',
-      mimeType: result.structuredContent.mimeType || 'application/json',
-      sizeBytes: result.structuredContent.sizeBytes,
-      path: result.structuredContent._hostPath
-    }];
-  }
+  if (Array.isArray(result._meta?.downloads)) return result._meta.downloads;
   return (result.content || []).flatMap(item => {
     if (item.type !== 'resource' || typeof item.resource?.text !== 'string') return [];
     return [{
@@ -110,14 +113,15 @@ export class McpGateway {
       timeout,
       maxTotalTimeout: timeout
     });
+    const data = raw.structuredContent;
+    // A suggested download name and an inspected filename are never state changes.
+    const produced = data?.derived ?? data;
+    const creates = ['cityjson_import', 'cityjson_import_text', 'cityjson_open'].includes(name)
+      || typeof produced?.operation === 'string';
     return {
       isError: raw.isError === true,
       modelContent: modelSafeResult(raw, this.maxToolResultChars),
-      // Datum stores a file reference in its existing datasetId state field.
-      // MCP clients receive only the filename in the tool response.
-      structuredContent: raw.structuredContent?.derived?.filename || raw.structuredContent?.filename
-        ? { ...raw.structuredContent, datasetId: raw.structuredContent.derived?.filename || raw.structuredContent.filename }
-        : raw.structuredContent,
+      structuredContent: creates && produced?.filename ? { ...data, datasetId: produced.filename } : data,
       downloads: downloadableResources(raw)
     };
   }

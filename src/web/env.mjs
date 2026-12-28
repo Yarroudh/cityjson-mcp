@@ -58,15 +58,19 @@ export function getWebConfig(env = process.env) {
   const provider = definition.apiStyle;
   const apiKey = env.MODEL_API_KEY || providerApiKey(env, service);
   const model = env.MODEL_NAME?.trim() || null;
+  const bundled = 'http://ollama:11434/v1';
+  const chatEndpoint = service === 'ollama' ? env.MODEL_BASE_URL : null;
+  const ollamaBaseUrl = (chatEndpoint && chatEndpoint !== bundled ? chatEndpoint : env.OLLAMA_BASE_URL)
+    || chatEndpoint || modelProvider('ollama').defaultBaseUrl;
 
   return {
     provider,
     service,
-    ollamaBaseUrl: env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1',
+    ollamaBaseUrl,
     ollamaContextLength: positiveInteger(env.OLLAMA_CONTEXT_LENGTH, 16384, 'OLLAMA_CONTEXT_LENGTH'),
     apiKey,
     model,
-    baseUrl: env.MODEL_BASE_URL || definition.defaultBaseUrl,
+    baseUrl: service === 'ollama' ? ollamaBaseUrl : env.MODEL_BASE_URL || definition.defaultBaseUrl,
     maxOutputTokens: positiveInteger(env.MODEL_MAX_OUTPUT_TOKENS, 4096, 'MODEL_MAX_OUTPUT_TOKENS'),
     temperature: numberInRange(env.MODEL_TEMPERATURE, 0.1, 'MODEL_TEMPERATURE', 0, 1),
     maxToolRounds: positiveInteger(env.CHAT_MAX_TOOL_ROUNDS, 12, 'CHAT_MAX_TOOL_ROUNDS'),

@@ -14,10 +14,13 @@ export class CjvalAdapter {
     const result = await runCommand(this.bin, args, { allowNonZero: true, signal: options.signal });
     let report = null;
     try { report = JSON.parse(result.stdout.trim()); } catch {}
+    const valid = !result.signal && typeof report?.valid === 'boolean' ? report.valid : null;
     return {
       datasetId,
       validator: 'cjval',
-      valid: typeof report?.valid === 'boolean' ? report.valid : result.code === 0,
+      valid,
+      signal: result.signal,
+      error: valid === null ? 'cjval did not produce a usable validation report' : undefined,
       exitCode: result.code,
       report,
       stdout: report ? undefined : result.stdout.trim(),

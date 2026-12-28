@@ -25,11 +25,19 @@ export class CjdbAdapter {
   status() { return executableStatus(this.bin, ['--help']); }
 
   async importDataset(datasetId, connection, options = {}) {
-    const seqPath = await this.cjio.cityjsonToSeqFile(datasetId);
+    const model = await this.dm.load(datasetId);
+    for (const [id, object] of Object.entries(model.CityObjects)) {
+      for (const geometry of object.geometry || []) {
+        if (geometry.type === 'MultiPoint') {
+          throw new Error(`cjdb 2.3 cannot import MultiPoint geometry on ${id}. Create a subset without these objects before importing. No database changes were made.`);
+        }
+      }
+    }
+    const seqPath = await this.cjio.cityjsonToSeqFile(datasetId, options.signal);
     const args = ['import', ...dbArgs(connection), '-f', seqPath];
     for (const attr of options.attributeIndexes || []) args.push('-x', attr);
     for (const attr of options.partialAttributeIndexes || []) args.push('-px', attr);
-    const result = await runCommand(this.bin, args);
+    const result = await runCommand(this.bin, args, { signal: options.signal });
     return { datasetId, connection: { ...connection, password: undefined }, cityjsonSeq: seqPath, stdout: result.stdout, stderr: result.stderr };
   }
 
@@ -37,9 +45,9 @@ export class CjdbAdapter {
     const seqPath = this.dm.pathPolicy.workspacePath(`cjdb-export-${Date.now()}-${Math.random().toString(16).slice(2)}.city.jsonl`);
     const args = ['export', ...dbArgs(connection), '-o', seqPath];
     if (options.query) args.push('-q', safeSelect(options.query));
-    const result = await runCommand(this.bin, args);
+    const result = await runCommand(this.bin, args, { signal: options.signal });
     await fs.access(seqPath);
-    const derived = options.collect === false ? null : await this.cjio.seqFileToCityJSON(seqPath, 'cjdb:export');
+    const derived = options.collect === false ? null : await this.cjio.seqFileToCityJSON(seqPath, 'cjdb:export', options.signal);
     return { connection: { ...connection, password: undefined }, cityjsonSeq: seqPath, derived, stdout: result.stdout, stderr: result.stderr };
   }
 }
